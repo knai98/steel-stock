@@ -1,0 +1,19 @@
+{
+  "name": "钢材库存记",
+  "short_name": "钢材库存",
+  "description": "极简手机端钢材数量记录、理重换算与出入库流水小工具",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f3f5f8",
+  "theme_color": "#1e293b",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
