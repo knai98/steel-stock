@@ -1,5 +1,5 @@
-// 钢材库存记 - 离线缓存 Service Worker
-const CACHE_NAME = 'steel-stock-pwa-v1';
+// 钢材数量表 - 离线缓存 Service Worker (v2)
+const CACHE_NAME = 'steel-stock-pwa-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -33,25 +33,14 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) {
-        // 后台静默更新缓存
-        fetch(event.request)
-          .then((response) => {
-            if (response && response.status === 200) {
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, response.clone()));
-            }
-          })
-          .catch(() => {});
-        return cached;
-      }
-      return fetch(event.request).then((response) => {
+    fetch(event.request)
+      .then((response) => {
         if (response && response.status === 200) {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }
         return response;
-      });
-    })
+      })
+      .catch(() => caches.match(event.request))
   );
 });
