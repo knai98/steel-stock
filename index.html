@@ -30,13 +30,14 @@
       <button type="button" class="clear-btn" id="btnClearSearch" style="display:none;" aria-label="清空">✕</button>
     </div>
 
-    <!-- 纯表格主体 -->
+    <!-- 纯表格主体（4列：品名 / 规格 / 单价 / 数量） -->
     <main class="table-wrap">
       <table class="steel-table" aria-label="钢材数量表格">
         <thead>
           <tr>
             <th class="col-name">品名</th>
             <th class="col-spec">规格</th>
+            <th class="col-price">单价</th>
             <th class="col-qty">数量</th>
           </tr>
         </thead>
@@ -50,12 +51,13 @@
 
     <!-- 底部汇总条 -->
     <footer class="summary-bar">
-      <span>共 <strong id="totalRows">0</strong> 项</span>
-      <span>总数量 <strong id="totalQty">0</strong></span>
+      <div class="sum-item"><span>项数</span><strong id="totalRows">0</strong></div>
+      <div class="sum-item"><span>总数</span><strong id="totalQty">0</strong></div>
+      <div class="sum-item"><span>总额</span><strong id="totalAmount">0</strong></div>
     </footer>
   </div>
 
-  <!-- 弹窗1：改数量（点击数量单元格弹出） -->
+  <!-- 弹窗1：快速改数量（点击数量单元格弹出） -->
   <div class="modal-mask" id="qtyModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -73,12 +75,35 @@
           <button type="button" class="q-btn plus" data-delta="1">+1</button>
           <button type="button" class="q-btn plus" data-delta="10">+10</button>
         </div>
+        <div class="quick-row">
+          <button type="button" class="q-btn minus" data-delta="-100">-100</button>
+          <button type="button" class="q-btn minus" data-delta="-50">-50</button>
+          <button type="button" class="q-btn plus" data-delta="50">+50</button>
+          <button type="button" class="q-btn plus" data-delta="100">+100</button>
+        </div>
         <button type="submit" class="btn-save">确定修改</button>
       </form>
     </div>
   </div>
 
-  <!-- 弹窗2：新增 / 编辑行（仅品名、规格、数量） -->
+  <!-- 弹窗2：快速改单价（点击单价单元格弹出） -->
+  <div class="modal-mask" id="priceModal" aria-hidden="true">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2 id="priceModalTitle">修改单价</h2>
+        <button type="button" class="close-x" data-close="priceModal">✕</button>
+      </div>
+      <form id="priceForm" class="sheet-form">
+        <div class="qty-current-line">
+          当前单价：<strong id="priceCurrentText">0</strong> 元
+        </div>
+        <input type="number" step="any" min="0" inputmode="decimal" id="priceInput" class="huge-input" required placeholder="输入单价（元）" />
+        <button type="submit" class="btn-save">确定修改</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗3：新增 / 编辑整行（品名、规格、单价、数量） -->
   <div class="modal-mask" id="itemModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -109,10 +134,16 @@
           <span>规格</span>
           <input type="text" id="fieldSpec" required placeholder="例如：DN50×3.0 / 50×50×3" />
         </label>
-        <label class="form-field">
-          <span>数量</span>
-          <input type="number" step="any" min="0" inputmode="decimal" id="fieldQty" required placeholder="输入数量" />
-        </label>
+        <div class="form-row-2">
+          <label class="form-field">
+            <span>单价（元）</span>
+            <input type="number" step="any" min="0" inputmode="decimal" id="fieldPrice" placeholder="0" />
+          </label>
+          <label class="form-field">
+            <span>数量</span>
+            <input type="number" step="any" min="0" inputmode="decimal" id="fieldQty" required placeholder="0" />
+          </label>
+        </div>
         <div class="sheet-actions">
           <button type="button" class="btn-del" id="btnDelete" style="display:none;">删除</button>
           <button type="submit" class="btn-save flex-1">保存</button>
@@ -121,7 +152,7 @@
     </div>
   </div>
 
-  <!-- 弹窗3：导出与数据菜单 -->
+  <!-- 弹窗4：导出与数据菜单 -->
   <div class="modal-mask" id="moreModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">

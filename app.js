@@ -1,6 +1,6 @@
 /**
- * 钢材数量表 - 极简纯表格版
- * 仅保留：品名、规格、数量三项，大字号直观展示
+ * 钢材数量表 - 极简四列纯表格版
+ * 保留：品名、规格、单价、数量，支持大位数清晰显示不挤压
  */
 (() => {
   'use strict';
@@ -8,17 +8,18 @@
   const STORAGE_KEY = 'steel_stock_pwa_items_v1';
 
   const DEMO_ITEMS = [
-    { id: 'd1', name: '镀锌钢管', spec: 'DN50×3.0', qty: 42 },
-    { id: 'd2', name: '镀锌方管', spec: '50×50×3.0', qty: 35 },
-    { id: 'd3', name: '工字钢', spec: '16#', qty: 12 },
-    { id: 'd4', name: '槽钢', spec: '10#', qty: 28 },
-    { id: 'd5', name: '热轧钢板', spec: '10×1500×6000', qty: 8 }
+    { id: 'd1', name: '镀锌钢管', spec: 'DN50×3.0', price: 118, qty: 142 },
+    { id: 'd2', name: '镀锌方管', spec: '50×50×3.0', price: 125.5, qty: 1080 },
+    { id: 'd3', name: '工字钢', spec: '16#', price: 480, qty: 12 },
+    { id: 'd4', name: '槽钢', spec: '10#', price: 245, qty: 285 },
+    { id: 'd5', name: '热轧钢板', spec: '10×1500×6000', price: 3200, qty: 8 }
   ];
 
   const state = {
     items: [],
     search: '',
-    editingQtyId: null
+    editingQtyId: null,
+    editingPriceId: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -31,6 +32,20 @@
     const num = Number(n);
     if (!Number.isFinite(num)) return '0';
     return Number(num.toFixed(2)).toString();
+  }
+
+  function fmtMoney(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return '0';
+    return num.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  }
+
+  /** 按字符长度返回紧凑样式类，防止大位数撑爆窄屏单元格 */
+  function lenClass(str) {
+    const len = String(str).length;
+    if (len >= 7) return 'len-lg';
+    if (len >= 5) return 'len-md';
+    return '';
   }
 
   function esc(str) {
@@ -50,7 +65,7 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
   }
 
-  /** 读取本地数据（兼容旧版字段，仅提取 id/name/spec/qty） */
+  /** 读取本地数据（兼容旧版无单价字段，自动补 price: 0） */
   function loadData() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -61,6 +76,7 @@
             id: i.id || uid(),
             name: String(i.name || '').trim(),
             spec: String(i.spec || '').trim(),
+            price: Number(i.price) || 0,
             qty: Number(i.qty) || 0
           }));
           return;
@@ -85,18 +101,24 @@
     );
   }
 
-  /** 渲染纯表格 */
+  /** 渲染四列纯表格 */
   function render() {
     const list = getFiltered();
     const tbody = $('tableBody');
     const empty = $('emptyTip');
 
     let sumQty = 0;
+    let sumAmount = 0;
     for (const item of list) {
-      sumQty += Number(item.qty) || 0;
+      const q = Number(item.qty) || 0;
+      const p = Number(item.price) || 0;
+      sumQty += q;
+      sumAmount += q * p;
     }
+
     $('totalRows').textContent = String(list.length);
     $('totalQty').textContent = fmtNum(sumQty);
+    $('totalAmount').textContent = `¥${fmtMoney(sumAmount)}`;
 
     if (list.length === 0) {
       tbody.innerHTML = '';
@@ -106,21 +128,22 @@
 
     empty.style.display = 'none';
     tbody.innerHTML = list
-      .map(
-        (item) => `
-        <tr data-id="${esc(item.id)}">
-          <td class="cell-click cell-name" data-act="edit" data-id="${esc(item.id)}">${esc(item.name)}</td>
-          <td class="cell-click cell-spec" data-act="edit" data-id="${esc(item.id)}">${esc(item.spec)}</td>
-          <td>
-            <div class="qty-cell-box">
-              <button type="button" class="mini-btn minus" data-act="minus" data-id="${esc(item.id)}" aria-label="减1">−</button>
-              <button type="button" class="qty-num-btn ${item.qty <= 0 ? 'is-zero' : ''}" data-act="qty" data-id="${esc(item.id)}">${fmtNum(item.qty)}</button>
-              <button type="button" class="mini-btn plus" data-act="plus" data-id="${esc(item.id)}" aria-label="加1">＋</button>
-            </div>
-          </td>
-        </tr>
-      `
-      )
+      .map((item) => {
+        const priceStr = fmtNum(item.price);
+        const qtyStr = fmtNum(item.qty);
+        return `
+          <tr data-id="${esc(item.id)}">
+            <td class="cell-click cell-name" data-act="edit" data-id="${esc(item.id)}">${esc(item.name)}</td>
+            <td class="cell-click cell-spec" data-act="edit" data-id="${esc(item.id)}">${esc(item.spec)}</td>
+            <td class="cell-num-td">
+              <button type="button" class="num-pill price-pill ${lenClass(priceStr)}" data-act="price" data-id="${esc(item.id)}">${priceStr}</button>
+            </td>
+            <td class="cell-num-td">
+              <button type="button" class="num-pill qty-pill ${item.qty <= 0 ? 'is-zero' : ''} ${lenClass(qtyStr)}" data-act="qty" data-id="${esc(item.id)}">${qtyStr}</button>
+            </td>
+          </tr>
+        `;
+      })
       .join('');
   }
 
@@ -134,20 +157,6 @@
     const el = $(id);
     el.classList.remove('open');
     el.setAttribute('aria-hidden', 'true');
-  }
-
-  /** 行内快捷 -1 / +1 */
-  function stepQty(id, delta) {
-    const item = state.items.find((i) => i.id === id);
-    if (!item) return;
-    const next = Math.max(0, Number((item.qty + delta).toFixed(4)));
-    if (next === item.qty) {
-      toast('数量已为 0');
-      return;
-    }
-    item.qty = next;
-    saveData();
-    render();
   }
 
   /** 打开改数量弹窗 */
@@ -165,13 +174,29 @@
     }, 80);
   }
 
+  /** 打开改单价弹窗 */
+  function openPriceModal(id) {
+    const item = state.items.find((i) => i.id === id);
+    if (!item) return;
+    state.editingPriceId = id;
+    $('priceModalTitle').textContent = `改单价：${item.name}（${item.spec}）`;
+    $('priceCurrentText').textContent = fmtNum(item.price);
+    $('priceInput').value = item.price ? fmtNum(item.price) : '';
+    openModal('priceModal');
+    setTimeout(() => {
+      $('priceInput').focus();
+      $('priceInput').select();
+    }, 80);
+  }
+
   /** 打开新增 / 编辑弹窗 */
   function openItemModal(id = null) {
     const item = id ? state.items.find((i) => i.id === id) : null;
-    $('itemModalTitle').textContent = item ? '修改品名 / 规格 / 数量' : '新增钢材';
+    $('itemModalTitle').textContent = item ? '修改钢材记录' : '新增钢材';
     $('editId').value = item ? item.id : '';
     $('fieldName').value = item ? item.name : '';
     $('fieldSpec').value = item ? item.spec : '';
+    $('fieldPrice').value = item && item.price ? fmtNum(item.price) : '';
     $('fieldQty').value = item ? fmtNum(item.qty) : '';
     $('btnDelete').style.display = item ? 'inline-block' : 'none';
     openModal('itemModal');
@@ -194,7 +219,16 @@
   function exportCsv() {
     if (state.items.length === 0) return toast('当前没有数据');
     const escCsv = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
-    const rows = [['品名', '规格', '数量'], ...state.items.map((i) => [i.name, i.spec, fmtNum(i.qty)])];
+    const rows = [
+      ['品名', '规格', '单价(元)', '数量', '小计(元)'],
+      ...state.items.map((i) => [
+        i.name,
+        i.spec,
+        fmtNum(i.price),
+        fmtNum(i.qty),
+        fmtNum((Number(i.price) || 0) * (Number(i.qty) || 0))
+      ])
+    ];
     const csv = '\uFEFF' + rows.map((r) => r.map(escCsv).join(',')).join('\r\n');
     downloadFile(`钢材数量表_${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8;');
     closeModal('moreModal');
@@ -204,8 +238,15 @@
   async function copyText() {
     const list = getFiltered();
     if (list.length === 0) return toast('当前没有数据');
-    const lines = list.map((i, idx) => `${idx + 1}. ${i.name}  ${i.spec}  数量：${fmtNum(i.qty)}`);
-    const text = `【钢材数量表】\n${lines.join('\n')}`;
+    let totalAmount = 0;
+    const lines = list.map((i, idx) => {
+      const sub = (Number(i.price) || 0) * (Number(i.qty) || 0);
+      totalAmount += sub;
+      const pricePart = i.price > 0 ? `  单价:${fmtNum(i.price)}元` : '';
+      return `${idx + 1}. ${i.name} ${i.spec}${pricePart}  数量:${fmtNum(i.qty)}`;
+    });
+    const footer = totalAmount > 0 ? `\n合计金额：¥${fmtMoney(totalAmount)}` : '';
+    const text = `【钢材数量表】\n${lines.join('\n')}${footer}`;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -243,6 +284,7 @@
           id: i.id || uid(),
           name: String(i.name || '').trim(),
           spec: String(i.spec || '').trim(),
+          price: Number(i.price) || 0,
           qty: Number(i.qty) || 0
         }));
         saveData();
@@ -275,9 +317,8 @@
       const el = e.target.closest('[data-act]');
       if (!el) return;
       const { act, id } = el.dataset;
-      if (act === 'minus') stepQty(id, -1);
-      else if (act === 'plus') stepQty(id, 1);
-      else if (act === 'qty') openQtyModal(id);
+      if (act === 'qty') openQtyModal(id);
+      else if (act === 'price') openPriceModal(id);
       else if (act === 'edit') openItemModal(id);
     });
 
@@ -317,14 +358,32 @@
       toast('数量已更新');
     });
 
+    // 改单价提交
+    $('priceForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = parseFloat($('priceInput').value);
+      if (!Number.isFinite(val) || val < 0) return toast('请输入有效单价');
+      const item = state.items.find((i) => i.id === state.editingPriceId);
+      if (!item) return;
+      item.price = Number(val.toFixed(4));
+      saveData();
+      render();
+      closeModal('priceModal');
+      toast('单价已更新');
+    });
+
     // 新增 / 编辑提交
     $('itemForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = $('editId').value;
       const name = $('fieldName').value.trim();
       const spec = $('fieldSpec').value.trim();
+      const priceRaw = $('fieldPrice').value.trim();
+      const price = priceRaw === '' ? 0 : parseFloat(priceRaw);
       const qty = parseFloat($('fieldQty').value);
+
       if (!name || !spec) return toast('请填写品名和规格');
+      if (!Number.isFinite(price) || price < 0) return toast('请填写正确单价');
       if (!Number.isFinite(qty) || qty < 0) return toast('请填写正确数量');
 
       if (id) {
@@ -332,11 +391,18 @@
         if (item) {
           item.name = name;
           item.spec = spec;
+          item.price = Number(price.toFixed(4));
           item.qty = Number(qty.toFixed(4));
         }
         toast('已修改');
       } else {
-        state.items.unshift({ id: uid(), name, spec, qty: Number(qty.toFixed(4)) });
+        state.items.unshift({
+          id: uid(),
+          name,
+          spec,
+          price: Number(price.toFixed(4)),
+          qty: Number(qty.toFixed(4))
+        });
         toast('已新增');
       }
       saveData();

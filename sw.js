@@ -1,5 +1,5 @@
-// 钢材数量表 - 离线缓存 Service Worker (v2)
-const CACHE_NAME = 'steel-stock-pwa-v2';
+// 钢材数量表 - 离线缓存 Service Worker (v3)
+const CACHE_NAME = 'steel-stock-pwa-v3';
 const ASSETS = [
   './',
   './index.html',
