@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body>
   <div class="app">
@@ -33,7 +33,7 @@
     <!-- 四列大字号纯表格（品名/规格 | 重量 | 单价 | 数量） -->
     <main class="table-wrap">
       <table class="steel-table" aria-label="钢材数量表格">
-        <thead>
+        <thead id="tableHead">
           <tr>
             <th class="col-info">品名 / 规格</th>
             <th class="col-num">重量</th>
@@ -197,6 +197,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=5"></script>
 </body>
 </html>

@@ -498,12 +498,49 @@
     });
   }
 
+  /** 确保表头与当前数据结构严格一致，并检测旧版 HTML 缓存自动自愈 */
+  function ensureFreshDom() {
+    const thead = document.querySelector('.steel-table thead');
+    if (thead) {
+      thead.innerHTML = `
+        <tr>
+          <th class="col-info">品名 / 规格</th>
+          <th class="col-num">重量</th>
+          <th class="col-num">单价</th>
+          <th class="col-num">数量</th>
+        </tr>
+      `;
+    }
+    // 如果旧缓存的 index.html 缺少新版 DOM（如 weightModal 或 totalWeight），自动清缓存刷新一次
+    if ((!$('weightModal') || !$('totalWeight')) && !sessionStorage.getItem('steel_reloaded_v5')) {
+      sessionStorage.setItem('steel_reloaded_v5', '1');
+      if ('caches' in window) {
+        caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
+          location.replace(`${location.pathname}?v=5`);
+        });
+      } else {
+        location.replace(`${location.pathname}?v=5`);
+      }
+      return false;
+    }
+    return true;
+  }
+
   function init() {
+    if (!ensureFreshDom()) return;
     loadData();
     bindEvents();
     render();
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (refreshing) return;
+        refreshing = true;
+        location.reload();
+      });
+      navigator.serviceWorker.register('./sw.js?v=5').then((reg) => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
     }
   }
 
