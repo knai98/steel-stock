@@ -512,14 +512,14 @@
       `;
     }
     // 如果旧缓存的 index.html 缺少新版 DOM（如 weightModal 或 totalWeight），自动清缓存刷新一次
-    if ((!$('weightModal') || !$('totalWeight')) && !sessionStorage.getItem('steel_reloaded_v5')) {
-      sessionStorage.setItem('steel_reloaded_v5', '1');
+    if ((!$('weightModal') || !$('totalWeight')) && !sessionStorage.getItem('steel_reloaded_v6')) {
+      sessionStorage.setItem('steel_reloaded_v6', '1');
       if ('caches' in window) {
         caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
-          location.replace(`${location.pathname}?v=5`);
+          location.replace(`${location.pathname}?v=6`);
         });
       } else {
-        location.replace(`${location.pathname}?v=5`);
+        location.replace(`${location.pathname}?v=6`);
       }
       return false;
     }
@@ -538,7 +538,7 @@
         refreshing = true;
         location.reload();
       });
-      navigator.serviceWorker.register('./sw.js?v=5').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=6').then((reg) => {
         reg.update().catch(() => {});
       }).catch(() => {});
     }

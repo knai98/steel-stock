@@ -1,10 +1,10 @@
-// 钢材数量表 - 离线缓存 Service Worker (v5)
-const CACHE_NAME = 'steel-stock-pwa-v5';
+// 钢材数量表 - 离线缓存 Service Worker (v6)
+const CACHE_NAME = 'steel-stock-pwa-v6';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=5',
-  './app.js?v=5',
+  './styles.css?v=6',
+  './app.js?v=6',
   './manifest.webmanifest',
   './icon.svg'
 ];
@@ -32,7 +32,6 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
-  // 有网时强制向服务端校验最新资源，断网回退缓存
   event.respondWith(
     fetch(new Request(event.request, { cache: 'no-cache' }))
       .then((response) => {
