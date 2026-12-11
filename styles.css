@@ -25,7 +25,7 @@ body {
   background: #e2e8f0;
   color: var(--text);
   font-size: 17px;
-  line-height: 1.38;
+  line-height: 1.35;
   touch-action: manipulation;
 }
 
@@ -131,7 +131,7 @@ body {
   flex-shrink: 0;
 }
 
-/* 纯表格主体 */
+/* 纯表格主体：4列宽敞排布（品名/规格 34% | 重量 22% | 单价 22% | 数量 22%） */
 .table-wrap {
   flex: 1;
   padding-bottom: calc(68px + env(safe-area-inset-bottom));
@@ -155,8 +155,7 @@ body {
   white-space: nowrap;
 }
 
-.steel-table thead th.col-price,
-.steel-table thead th.col-qty {
+.steel-table thead th.col-num {
   text-align: center;
 }
 
@@ -164,21 +163,12 @@ body {
   border-right: none;
 }
 
-/* 4列宽度：品名28% | 规格26% | 单价23% | 数量23%，窄屏360px下数字列仍各有~83px */
-.col-name {
-  width: 28%;
+.col-info {
+  width: 34%;
 }
 
-.col-spec {
-  width: 26%;
-}
-
-.col-price {
-  width: 23%;
-}
-
-.col-qty {
-  width: 23%;
+.col-num {
+  width: 22%;
 }
 
 .steel-table tbody tr {
@@ -190,7 +180,7 @@ body {
 }
 
 .steel-table tbody td {
-  padding: 11px 6px;
+  padding: 10px 6px;
   border-right: 1px solid var(--line);
   vertical-align: middle;
 }
@@ -199,42 +189,46 @@ body {
   border-right: none;
 }
 
-.cell-click {
+/* 第1列：品名在上 + 规格在下，清爽不挤 */
+.cell-info {
   cursor: pointer;
+  padding: 9px 7px !important;
 }
 
-.cell-click:active {
+.cell-info:active {
   background: #e2e8f0;
 }
 
-.cell-name {
-  font-size: clamp(16px, 4.3vw, 19px);
-  font-weight: 700;
+.info-name {
+  font-size: clamp(16px, 4.4vw, 19px);
+  font-weight: 800;
   color: var(--text);
+  line-height: 1.25;
   word-break: break-word;
 }
 
-.cell-spec {
-  font-size: clamp(15px, 4.1vw, 18px);
+.info-spec {
+  margin-top: 3px;
+  font-size: clamp(14px, 3.8vw, 17px);
   font-weight: 700;
   color: var(--blue);
+  line-height: 1.22;
   word-break: break-all;
 }
 
-/* 单价与数量单元格：大字号、不折行、高位数自动微缩防溢出 */
+/* 数字列（重量 / 单价 / 数量） */
 .cell-num-td {
-  padding: 6px 5px !important;
+  padding: 6px 4px !important;
   text-align: center;
 }
 
 .num-pill {
   width: 100%;
-  min-height: 44px;
-  padding: 4px 4px;
+  min-height: 46px;
+  padding: 4px 3px;
   border-radius: 8px;
   border: 1.5px solid transparent;
-  background: transparent;
-  font-size: clamp(17px, 4.8vw, 21px);
+  font-size: clamp(17px, 4.6vw, 20px);
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -250,10 +244,16 @@ body {
   transform: scale(0.95);
 }
 
+.num-pill.weight-pill {
+  color: #4338ca;
+  background: #eef2ff;
+  border-color: #c7d2fe;
+}
+
 .num-pill.price-pill {
   color: #0f766e;
   background: #f0fdfa;
-  border-color: #ccfbf1;
+  border-color: #99f6e4;
 }
 
 .num-pill.qty-pill {
@@ -268,13 +268,13 @@ body {
   border-color: #fecaca;
 }
 
-/* 超过5位字符自动微调字号，保证大数字绝不截断 */
+/* 多位数自适应微缩字号，确保 5~8 位数字完整显示不截断 */
 .num-pill.len-md {
-  font-size: clamp(15px, 4vw, 18px);
+  font-size: clamp(15px, 3.9vw, 18px);
 }
 
 .num-pill.len-lg {
-  font-size: clamp(13px, 3.4vw, 16px);
+  font-size: clamp(13px, 3.3vw, 15px);
 }
 
 .empty-tip {
@@ -284,7 +284,7 @@ body {
   color: var(--muted);
 }
 
-/* 底部汇总条（三等分，防超长数字挤压） */
+/* 底部四项汇总条 */
 .summary-bar {
   position: fixed;
   left: 50%;
@@ -294,10 +294,10 @@ body {
   max-width: 600px;
   background: var(--dark);
   color: var(--white);
-  padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
+  padding: 9px 8px calc(9px + env(safe-area-inset-bottom));
   display: grid;
-  grid-template-columns: 0.8fr 1fr 1.3fr;
-  gap: 6px;
+  grid-template-columns: 0.65fr 1fr 0.9fr 1.25fr;
+  gap: 4px;
   align-items: center;
   z-index: 20;
 }
@@ -315,7 +315,7 @@ body {
 }
 
 .sum-item strong {
-  font-size: clamp(16px, 4.4vw, 20px);
+  font-size: clamp(14px, 3.9vw, 18px);
   color: #fb923c;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -386,15 +386,21 @@ body {
   gap: 10px;
 }
 
+.form-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
 .form-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
 .form-field span {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: #334155;
 }
@@ -402,8 +408,8 @@ body {
 .form-field input {
   width: 100%;
   height: 48px;
-  padding: 0 12px;
-  font-size: 19px;
+  padding: 0 10px;
+  font-size: 18px;
   border: 1.5px solid var(--line);
   border-radius: 10px;
   outline: none;

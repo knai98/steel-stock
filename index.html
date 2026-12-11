@@ -30,15 +30,15 @@
       <button type="button" class="clear-btn" id="btnClearSearch" style="display:none;" aria-label="清空">✕</button>
     </div>
 
-    <!-- 纯表格主体（4列：品名 / 规格 / 单价 / 数量） -->
+    <!-- 四列大字号纯表格（品名/规格 | 重量 | 单价 | 数量） -->
     <main class="table-wrap">
       <table class="steel-table" aria-label="钢材数量表格">
         <thead>
           <tr>
-            <th class="col-name">品名</th>
-            <th class="col-spec">规格</th>
-            <th class="col-price">单价</th>
-            <th class="col-qty">数量</th>
+            <th class="col-info">品名 / 规格</th>
+            <th class="col-num">重量</th>
+            <th class="col-num">单价</th>
+            <th class="col-num">数量</th>
           </tr>
         </thead>
         <tbody id="tableBody"></tbody>
@@ -49,15 +49,16 @@
       </div>
     </main>
 
-    <!-- 底部汇总条 -->
+    <!-- 底部四项汇总条 -->
     <footer class="summary-bar">
       <div class="sum-item"><span>项数</span><strong id="totalRows">0</strong></div>
+      <div class="sum-item"><span>总重</span><strong id="totalWeight">0</strong></div>
       <div class="sum-item"><span>总数</span><strong id="totalQty">0</strong></div>
-      <div class="sum-item"><span>总额</span><strong id="totalAmount">0</strong></div>
+      <div class="sum-item"><span>总额</span><strong id="totalAmount">¥0</strong></div>
     </footer>
   </div>
 
-  <!-- 弹窗1：快速改数量（点击数量单元格弹出） -->
+  <!-- 弹窗1：快速改数量 -->
   <div class="modal-mask" id="qtyModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -86,7 +87,7 @@
     </div>
   </div>
 
-  <!-- 弹窗2：快速改单价（点击单价单元格弹出） -->
+  <!-- 弹窗2：快速改单价 -->
   <div class="modal-mask" id="priceModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -103,7 +104,24 @@
     </div>
   </div>
 
-  <!-- 弹窗3：新增 / 编辑整行（品名、规格、单价、数量） -->
+  <!-- 弹窗3：快速改重量 -->
+  <div class="modal-mask" id="weightModal" aria-hidden="true">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2 id="weightModalTitle">修改重量</h2>
+        <button type="button" class="close-x" data-close="weightModal">✕</button>
+      </div>
+      <form id="weightForm" class="sheet-form">
+        <div class="qty-current-line">
+          当前重量：<strong id="weightCurrentText">0</strong>
+        </div>
+        <input type="number" step="any" min="0" inputmode="decimal" id="weightInput" class="huge-input" required placeholder="输入重量（kg或吨）" />
+        <button type="submit" class="btn-save">确定修改</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗4：新增 / 编辑整行（品名、规格、重量、单价、数量） -->
   <div class="modal-mask" id="itemModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -112,31 +130,37 @@
       </div>
       <form id="itemForm" class="sheet-form">
         <input type="hidden" id="editId" />
-        <label class="form-field">
-          <span>品名</span>
-          <input type="text" id="fieldName" required placeholder="例如：镀锌钢管" list="nameList" />
-          <datalist id="nameList">
-            <option value="镀锌钢管"></option>
-            <option value="镀锌方管"></option>
-            <option value="黑方管"></option>
-            <option value="无缝钢管"></option>
-            <option value="工字钢"></option>
-            <option value="槽钢"></option>
-            <option value="角钢"></option>
-            <option value="H型钢"></option>
-            <option value="钢板"></option>
-            <option value="螺纹钢"></option>
-            <option value="圆钢"></option>
-            <option value="扁钢"></option>
-          </datalist>
-        </label>
-        <label class="form-field">
-          <span>规格</span>
-          <input type="text" id="fieldSpec" required placeholder="例如：DN50×3.0 / 50×50×3" />
-        </label>
         <div class="form-row-2">
           <label class="form-field">
-            <span>单价（元）</span>
+            <span>品名</span>
+            <input type="text" id="fieldName" required placeholder="如：镀锌钢管" list="nameList" />
+            <datalist id="nameList">
+              <option value="镀锌钢管"></option>
+              <option value="镀锌方管"></option>
+              <option value="黑方管"></option>
+              <option value="无缝钢管"></option>
+              <option value="工字钢"></option>
+              <option value="槽钢"></option>
+              <option value="角钢"></option>
+              <option value="H型钢"></option>
+              <option value="钢板"></option>
+              <option value="螺纹钢"></option>
+              <option value="圆钢"></option>
+              <option value="扁钢"></option>
+            </datalist>
+          </label>
+          <label class="form-field">
+            <span>规格</span>
+            <input type="text" id="fieldSpec" required placeholder="如：DN50×3.0" />
+          </label>
+        </div>
+        <div class="form-row-3">
+          <label class="form-field">
+            <span>重量</span>
+            <input type="number" step="any" min="0" inputmode="decimal" id="fieldWeight" placeholder="0" />
+          </label>
+          <label class="form-field">
+            <span>单价(元)</span>
             <input type="number" step="any" min="0" inputmode="decimal" id="fieldPrice" placeholder="0" />
           </label>
           <label class="form-field">
@@ -152,7 +176,7 @@
     </div>
   </div>
 
-  <!-- 弹窗4：导出与数据菜单 -->
+  <!-- 弹窗5：导出与数据菜单 -->
   <div class="modal-mask" id="moreModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">

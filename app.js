@@ -1,6 +1,6 @@
 /**
- * 钢材数量表 - 极简四列纯表格版
- * 保留：品名、规格、单价、数量，支持大位数清晰显示不挤压
+ * 钢材数量表 - 极简纯表格版（品名/规格 | 重量 | 单价 | 数量）
+ * 手机窄屏四列宽敞排版，大位数清晰不挤压
  */
 (() => {
   'use strict';
@@ -8,18 +8,19 @@
   const STORAGE_KEY = 'steel_stock_pwa_items_v1';
 
   const DEMO_ITEMS = [
-    { id: 'd1', name: '镀锌钢管', spec: 'DN50×3.0', price: 118, qty: 142 },
-    { id: 'd2', name: '镀锌方管', spec: '50×50×3.0', price: 125.5, qty: 1080 },
-    { id: 'd3', name: '工字钢', spec: '16#', price: 480, qty: 12 },
-    { id: 'd4', name: '槽钢', spec: '10#', price: 245, qty: 285 },
-    { id: 'd5', name: '热轧钢板', spec: '10×1500×6000', price: 3200, qty: 8 }
+    { id: 'd1', name: '镀锌钢管', spec: 'DN50×3.0', weight: 326.5, price: 118, qty: 142 },
+    { id: 'd2', name: '镀锌方管', spec: '50×50×3.0', weight: 2860, price: 125.5, qty: 1080 },
+    { id: 'd3', name: '工字钢', spec: '16#', weight: 1476, price: 480, qty: 12 },
+    { id: 'd4', name: '槽钢', spec: '10#', weight: 1710, price: 245, qty: 285 },
+    { id: 'd5', name: '热轧钢板', spec: '10×1500×6000', weight: 5652, price: 3200, qty: 8 }
   ];
 
   const state = {
     items: [],
     search: '',
     editingQtyId: null,
-    editingPriceId: null
+    editingPriceId: null,
+    editingWeightId: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -40,7 +41,7 @@
     return num.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
   }
 
-  /** 按字符长度返回紧凑样式类，防止大位数撑爆窄屏单元格 */
+  /** 按字符长度微调字号，防止大位数撑爆窄屏单元格 */
   function lenClass(str) {
     const len = String(str).length;
     if (len >= 7) return 'len-lg';
@@ -65,7 +66,7 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
   }
 
-  /** 读取本地数据（兼容旧版无单价字段，自动补 price: 0） */
+  /** 读取本地数据（无缝兼容旧版，自动补全 weight / price） */
   function loadData() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -76,6 +77,7 @@
             id: i.id || uid(),
             name: String(i.name || '').trim(),
             spec: String(i.spec || '').trim(),
+            weight: Number(i.weight) || 0,
             price: Number(i.price) || 0,
             qty: Number(i.qty) || 0
           }));
@@ -107,16 +109,20 @@
     const tbody = $('tableBody');
     const empty = $('emptyTip');
 
+    let sumWeight = 0;
     let sumQty = 0;
     let sumAmount = 0;
     for (const item of list) {
-      const q = Number(item.qty) || 0;
+      const w = Number(item.weight) || 0;
       const p = Number(item.price) || 0;
+      const q = Number(item.qty) || 0;
+      sumWeight += w;
       sumQty += q;
       sumAmount += q * p;
     }
 
     $('totalRows').textContent = String(list.length);
+    $('totalWeight').textContent = fmtNum(sumWeight);
     $('totalQty').textContent = fmtNum(sumQty);
     $('totalAmount').textContent = `¥${fmtMoney(sumAmount)}`;
 
@@ -129,12 +135,18 @@
     empty.style.display = 'none';
     tbody.innerHTML = list
       .map((item) => {
+        const weightStr = fmtNum(item.weight);
         const priceStr = fmtNum(item.price);
         const qtyStr = fmtNum(item.qty);
         return `
           <tr data-id="${esc(item.id)}">
-            <td class="cell-click cell-name" data-act="edit" data-id="${esc(item.id)}">${esc(item.name)}</td>
-            <td class="cell-click cell-spec" data-act="edit" data-id="${esc(item.id)}">${esc(item.spec)}</td>
+            <td class="cell-info" data-act="edit" data-id="${esc(item.id)}">
+              <div class="info-name">${esc(item.name)}</div>
+              <div class="info-spec">${esc(item.spec)}</div>
+            </td>
+            <td class="cell-num-td">
+              <button type="button" class="num-pill weight-pill ${lenClass(weightStr)}" data-act="weight" data-id="${esc(item.id)}">${weightStr}</button>
+            </td>
             <td class="cell-num-td">
               <button type="button" class="num-pill price-pill ${lenClass(priceStr)}" data-act="price" data-id="${esc(item.id)}">${priceStr}</button>
             </td>
@@ -189,13 +201,29 @@
     }, 80);
   }
 
-  /** 打开新增 / 编辑弹窗 */
+  /** 打开改重量弹窗 */
+  function openWeightModal(id) {
+    const item = state.items.find((i) => i.id === id);
+    if (!item) return;
+    state.editingWeightId = id;
+    $('weightModalTitle').textContent = `改重量：${item.name}（${item.spec}）`;
+    $('weightCurrentText').textContent = fmtNum(item.weight);
+    $('weightInput').value = item.weight ? fmtNum(item.weight) : '';
+    openModal('weightModal');
+    setTimeout(() => {
+      $('weightInput').focus();
+      $('weightInput').select();
+    }, 80);
+  }
+
+  /** 打开新增 / 编辑整行弹窗 */
   function openItemModal(id = null) {
     const item = id ? state.items.find((i) => i.id === id) : null;
     $('itemModalTitle').textContent = item ? '修改钢材记录' : '新增钢材';
     $('editId').value = item ? item.id : '';
     $('fieldName').value = item ? item.name : '';
     $('fieldSpec').value = item ? item.spec : '';
+    $('fieldWeight').value = item && item.weight ? fmtNum(item.weight) : '';
     $('fieldPrice').value = item && item.price ? fmtNum(item.price) : '';
     $('fieldQty').value = item ? fmtNum(item.qty) : '';
     $('btnDelete').style.display = item ? 'inline-block' : 'none';
@@ -220,10 +248,11 @@
     if (state.items.length === 0) return toast('当前没有数据');
     const escCsv = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     const rows = [
-      ['品名', '规格', '单价(元)', '数量', '小计(元)'],
+      ['品名', '规格', '重量', '单价(元)', '数量', '小计(元)'],
       ...state.items.map((i) => [
         i.name,
         i.spec,
+        fmtNum(i.weight),
         fmtNum(i.price),
         fmtNum(i.qty),
         fmtNum((Number(i.price) || 0) * (Number(i.qty) || 0))
@@ -238,14 +267,22 @@
   async function copyText() {
     const list = getFiltered();
     if (list.length === 0) return toast('当前没有数据');
+    let totalWeight = 0;
     let totalAmount = 0;
     const lines = list.map((i, idx) => {
-      const sub = (Number(i.price) || 0) * (Number(i.qty) || 0);
-      totalAmount += sub;
-      const pricePart = i.price > 0 ? `  单价:${fmtNum(i.price)}元` : '';
-      return `${idx + 1}. ${i.name} ${i.spec}${pricePart}  数量:${fmtNum(i.qty)}`;
+      const w = Number(i.weight) || 0;
+      const p = Number(i.price) || 0;
+      const q = Number(i.qty) || 0;
+      totalWeight += w;
+      totalAmount += p * q;
+      const wPart = w > 0 ? ` 重:${fmtNum(w)}` : '';
+      const pPart = p > 0 ? ` 价:${fmtNum(p)}元` : '';
+      return `${idx + 1}. ${i.name} ${i.spec}${wPart}${pPart} 数:${fmtNum(q)}`;
     });
-    const footer = totalAmount > 0 ? `\n合计金额：¥${fmtMoney(totalAmount)}` : '';
+    const footParts = [];
+    if (totalWeight > 0) footParts.push(`总重:${fmtNum(totalWeight)}`);
+    if (totalAmount > 0) footParts.push(`总额:¥${fmtMoney(totalAmount)}`);
+    const footer = footParts.length ? `\n合计：${footParts.join('  ')}` : '';
     const text = `【钢材数量表】\n${lines.join('\n')}${footer}`;
     try {
       await navigator.clipboard.writeText(text);
@@ -284,6 +321,7 @@
           id: i.id || uid(),
           name: String(i.name || '').trim(),
           spec: String(i.spec || '').trim(),
+          weight: Number(i.weight) || 0,
           price: Number(i.price) || 0,
           qty: Number(i.qty) || 0
         }));
@@ -319,6 +357,7 @@
       const { act, id } = el.dataset;
       if (act === 'qty') openQtyModal(id);
       else if (act === 'price') openPriceModal(id);
+      else if (act === 'weight') openWeightModal(id);
       else if (act === 'edit') openItemModal(id);
     });
 
@@ -336,7 +375,7 @@
       });
     });
 
-    // 改数量弹窗里的快捷增减按钮
+    // 改数量快捷按钮
     document.querySelectorAll('.q-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cur = parseFloat($('qtyInput').value) || 0;
@@ -372,17 +411,34 @@
       toast('单价已更新');
     });
 
-    // 新增 / 编辑提交
+    // 改重量提交
+    $('weightForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = parseFloat($('weightInput').value);
+      if (!Number.isFinite(val) || val < 0) return toast('请输入有效重量');
+      const item = state.items.find((i) => i.id === state.editingWeightId);
+      if (!item) return;
+      item.weight = Number(val.toFixed(4));
+      saveData();
+      render();
+      closeModal('weightModal');
+      toast('重量已更新');
+    });
+
+    // 新增 / 编辑整行提交
     $('itemForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = $('editId').value;
       const name = $('fieldName').value.trim();
       const spec = $('fieldSpec').value.trim();
+      const weightRaw = $('fieldWeight').value.trim();
       const priceRaw = $('fieldPrice').value.trim();
+      const weight = weightRaw === '' ? 0 : parseFloat(weightRaw);
       const price = priceRaw === '' ? 0 : parseFloat(priceRaw);
       const qty = parseFloat($('fieldQty').value);
 
       if (!name || !spec) return toast('请填写品名和规格');
+      if (!Number.isFinite(weight) || weight < 0) return toast('请填写正确重量');
       if (!Number.isFinite(price) || price < 0) return toast('请填写正确单价');
       if (!Number.isFinite(qty) || qty < 0) return toast('请填写正确数量');
 
@@ -391,6 +447,7 @@
         if (item) {
           item.name = name;
           item.spec = spec;
+          item.weight = Number(weight.toFixed(4));
           item.price = Number(price.toFixed(4));
           item.qty = Number(qty.toFixed(4));
         }
@@ -400,6 +457,7 @@
           id: uid(),
           name,
           spec,
+          weight: Number(weight.toFixed(4)),
           price: Number(price.toFixed(4)),
           qty: Number(qty.toFixed(4))
         });
