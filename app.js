@@ -95,12 +95,90 @@
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state.items));
   }
 
+  /** 钢材常见首字与多音字拼音首字母精准表（兼容各手机浏览器） */
+  const FIRST_LETTER_MAP = {
+    '槽': 'C', '彩': 'C', '长': 'C', '车': 'C', '船': 'C', '纯': 'C', '磁': 'C',
+    '镀': 'D', '带': 'D', '低': 'D', '电': 'D', '吊': 'D', '顶': 'D', '锻': 'D', '大': 'D', '单': 'D',
+    '方': 'F', '法': 'F', '防': 'F', '封': 'F', '覆': 'F',
+    '工': 'G', '钢': 'G', '高': 'G', '轨': 'G', '管': 'G', '光': 'G', '国': 'G', '硅': 'G', '铬': 'G', '滚': 'G', '挂': 'G',
+    '焊': 'H', '黑': 'H', '花': 'H', '合': 'H', '厚': 'H', '红': 'H', '黄': 'H', '护': 'H', '滑': 'H', '环': 'H',
+    '角': 'J', '矩': 'J', '卷': 'J', '精': 'J', '加': 'J', '脚': 'J', '筋': 'J', '建': 'J', '结': 'J', '金': 'J',
+    '开': 'K', '卡': 'K', '空': 'K', '抗': 'K', '扣': 'K',
+    '螺': 'L', '冷': 'L', '铝': 'L', '六': 'L', '拉': 'L', '龙': 'L', '菱': 'L', '楼': 'L', '连': 'L', '绿': 'L',
+    '锰': 'M', '镁': 'M', '模': 'M', '铆': 'M', '门': 'M', '磨': 'M', '马': 'M',
+    '耐': 'N', '镍': 'N', '内': 'N', '扭': 'N',
+    '盘': 'P', '平': 'P', '普': 'P', '喷': 'P', '坡': 'P', '排': 'P', '配': 'P',
+    '轻': 'Q', '球': 'Q', '桥': 'Q', '切': 'Q', '强': 'Q', '铅': 'Q', '漆': 'Q',
+    '热': 'R', '软': 'R', '熔': 'R',
+    '三': 'S', '丝': 'S', '双': 'S', '四': 'S', '水': 'S', '酸': 'S', '塑': 'S', '竖': 'S', '伸': 'S',
+    '铁': 'T', '铜': 'T', '碳': 'T', '弹': 'T', '条': 'T', '钛': 'T', '调': 'T', '套': 'T', '通': 'T', '梯': 'T', '涂': 'T',
+    '无': 'W', '弯': 'W', '网': 'W', '瓦': 'W', '外': 'W', '微': 'W', '围': 'W', '五': 'W',
+    '线': 'X', '型': 'X', '锌': 'X', '锡': 'X', '斜': 'X', '新': 'X', '小': 'X', '细': 'X', '箱': 'X',
+    '圆': 'Y', '异': 'Y', '压': 'Y', '延': 'Y', '阳': 'Y', '硬': 'Y', '预': 'Y', '优': 'Y', '油': 'Y',
+    '中': 'Z', '重': 'Z', '直': 'Z', '桩': 'Z', '轴': 'Z', '轧': 'Z', '铸': 'Z', '装': 'Z', '支': 'Z', '柱': 'Z', '折': 'Z', '紫': 'Z', '自': 'Z',
+    '不': 'B', '扁': 'B', '板': 'B', '薄': 'B', '白': 'B', '棒': 'B', '包': 'B', '标': 'B', '保': 'B', '半': 'B', '边': 'B', '波': 'B',
+    '艾': 'A', '安': 'A', '奥': 'A', '凹': 'A',
+    '二': 'E', '耳': 'E'
+  };
+
+  /** GB2312 拼音首字母分段边界字（覆盖全部常用汉字） */
+  const PINYIN_BOUNDARIES = [
+    ['A', '阿'], ['B', '芭'], ['C', '擦'], ['D', '搭'], ['E', '蛾'],
+    ['F', '发'], ['G', '噶'], ['H', '哈'], ['J', '击'], ['K', '喀'],
+    ['L', '垃'], ['M', '妈'], ['N', '拿'], ['O', '哦'], ['P', '啪'],
+    ['Q', '期'], ['R', '然'], ['S', '撒'], ['T', '塌'], ['W', '挖'],
+    ['X', '昔'], ['Y', '压'], ['Z', '匝']
+  ];
+
+  const zhPinyinCollator =
+    typeof Intl !== 'undefined' && Intl.Collator
+      ? new Intl.Collator('zh-CN-u-co-pinyin', { sensitivity: 'base', numeric: true })
+      : null;
+
+  function zhCompare(a, b) {
+    if (zhPinyinCollator) return zhPinyinCollator.compare(a, b);
+    return String(a).localeCompare(String(b), 'zh-CN', { numeric: true });
+  }
+
+  /** 获取品名第一个字的拼音首字母（A-Z；英文字母直接大写；其他返回 '~' 排在末尾） */
+  function getFirstPinyinLetter(name) {
+    const ch = String(name || '').trim().charAt(0);
+    if (!ch) return '~';
+    if (/[a-zA-Z]/.test(ch)) return ch.toUpperCase();
+    if (FIRST_LETTER_MAP[ch]) return FIRST_LETTER_MAP[ch];
+    if (/[\u4e00-\u9fff]/.test(ch)) {
+      let letter = 'Z';
+      for (let i = PINYIN_BOUNDARIES.length - 1; i >= 0; i--) {
+        if (zhCompare(ch, PINYIN_BOUNDARIES[i][1]) >= 0) {
+          letter = PINYIN_BOUNDARIES[i][0];
+          break;
+        }
+      }
+      return letter;
+    }
+    return '~';
+  }
+
+  /** 按品名首字拼音首字母 A->Z 排序，同字母按品名拼音，同品名按规格自然数字序 */
+  function sortItemsByPinyin(list) {
+    return [...list].sort((a, b) => {
+      const la = getFirstPinyinLetter(a.name);
+      const lb = getFirstPinyinLetter(b.name);
+      if (la !== lb) return la < lb ? -1 : 1;
+      const nameDiff = zhCompare(a.name || '', b.name || '');
+      if (nameDiff !== 0) return nameDiff;
+      return zhCompare(a.spec || '', b.spec || '');
+    });
+  }
+
   function getFiltered() {
     const kw = state.search.trim().toLowerCase();
-    if (!kw) return state.items;
-    return state.items.filter(
-      (i) => i.name.toLowerCase().includes(kw) || i.spec.toLowerCase().includes(kw)
-    );
+    const matched = !kw
+      ? state.items
+      : state.items.filter(
+          (i) => i.name.toLowerCase().includes(kw) || i.spec.toLowerCase().includes(kw)
+        );
+    return sortItemsByPinyin(matched);
   }
 
   /** 渲染四列纯表格 */
@@ -247,9 +325,10 @@
   function exportCsv() {
     if (state.items.length === 0) return toast('当前没有数据');
     const escCsv = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    const sorted = sortItemsByPinyin(state.items);
     const rows = [
       ['品名', '规格', '重量', '单价(元)', '数量', '小计(元)'],
-      ...state.items.map((i) => [
+      ...sorted.map((i) => [
         i.name,
         i.spec,
         fmtNum(i.weight),
@@ -512,14 +591,14 @@
       `;
     }
     // 如果旧缓存的 index.html 缺少新版 DOM（如 weightModal 或 totalWeight），自动清缓存刷新一次
-    if ((!$('weightModal') || !$('totalWeight')) && !sessionStorage.getItem('steel_reloaded_v6')) {
-      sessionStorage.setItem('steel_reloaded_v6', '1');
+    if ((!$('weightModal') || !$('totalWeight')) && !sessionStorage.getItem('steel_reloaded_v7')) {
+      sessionStorage.setItem('steel_reloaded_v7', '1');
       if ('caches' in window) {
         caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
-          location.replace(`${location.pathname}?v=6`);
+          location.replace(`${location.pathname}?v=7`);
         });
       } else {
-        location.replace(`${location.pathname}?v=6`);
+        location.replace(`${location.pathname}?v=7`);
       }
       return false;
     }
@@ -538,7 +617,7 @@
         refreshing = true;
         location.reload();
       });
-      navigator.serviceWorker.register('./sw.js?v=6').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=7').then((reg) => {
         reg.update().catch(() => {});
       }).catch(() => {});
     }
