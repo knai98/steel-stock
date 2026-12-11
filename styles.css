@@ -49,7 +49,7 @@ body {
   gap: 6px;
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 25;
 }
 
 .title {
@@ -88,17 +88,20 @@ body {
   transform: scale(0.96);
 }
 
-/* 紧凑搜索栏 */
-.search-bar {
-  padding: 5px 8px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  gap: 6px;
+/* 吸顶筛选区：搜索 + 中文品名按钮条 */
+.filter-sticky {
   position: sticky;
   top: calc(45px + env(safe-area-inset-top));
-  z-index: 15;
+  z-index: 20;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.search-bar {
+  padding: 5px 8px 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .search-bar input {
@@ -129,6 +132,63 @@ body {
   font-weight: 700;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.num-kbd-btn {
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--white);
+  color: var(--dark);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.num-kbd-btn.active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--white);
+}
+
+/* 中文品名横向一键筛选按钮条（零打字找货） */
+.name-chips {
+  display: flex;
+  gap: 5px;
+  padding: 3px 8px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.name-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.name-chip {
+  flex-shrink: 0;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--white);
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.name-chip.active {
+  background: var(--dark);
+  border-color: var(--dark);
+  color: var(--white);
+}
+
+.name-chip:active {
+  transform: scale(0.95);
 }
 
 /* 纯表格主体：紧凑高密度四列（品名/规格 34% | 重量 22% | 单价 22% | 数量 22%） */
@@ -268,7 +328,6 @@ body {
   border-color: #fecaca;
 }
 
-/* 超长位数自适应微缩字号 */
 .num-pill.len-md {
   font-size: clamp(13px, 3.4vw, 15px);
 }
@@ -326,7 +385,7 @@ body {
   line-height: 1.25;
 }
 
-/* 弹窗保持舒适易点尺寸 */
+/* 弹窗 */
 .modal-mask {
   position: fixed;
   inset: 0;
@@ -353,7 +412,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   gap: 8px;
 }
 
@@ -376,10 +435,132 @@ body {
   flex-shrink: 0;
 }
 
+/* 免心算模式切换条 */
+.mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.9fr;
+  gap: 6px;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 11px;
+  margin-bottom: 10px;
+}
+
+.mode-btn {
+  height: 40px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #475569;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.mode-btn.active.mode-sub {
+  background: var(--accent);
+  color: var(--white);
+}
+
+.mode-btn.active.mode-add {
+  background: var(--green);
+  color: var(--white);
+}
+
+.mode-btn.active.mode-set {
+  background: var(--blue);
+  color: var(--white);
+}
+
+/* 实时算式预览框 */
+.calc-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 10px;
+  font-size: 16px;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-cur strong {
+  font-size: 19px;
+  color: var(--text);
+}
+
+.pv-op {
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--accent);
+}
+
+.pv-op.op-add {
+  color: var(--green);
+}
+
+.pv-op.op-set {
+  color: var(--blue);
+}
+
+.pv-delta {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.pv-eq {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.pv-res {
+  font-size: 22px;
+  font-weight: 900;
+  color: var(--accent);
+}
+
+.pv-res.is-warn {
+  color: var(--red);
+}
+
+/* 快捷凑数芯片 */
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.q-chip {
+  height: 40px;
+  border-radius: 9px;
+  border: 1.5px solid var(--line);
+  background: #f8fafc;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.q-chip:active {
+  background: #e2e8f0;
+}
+
+.q-chip-clear {
+  grid-column: span 2;
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: var(--red);
+}
+
 .sheet-form {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
 }
 
 .form-row-2 {
@@ -436,39 +617,12 @@ body {
 .huge-input {
   width: 100%;
   height: 52px;
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 800;
   text-align: center;
   border: 2px solid var(--line);
   border-radius: 10px;
   outline: none;
-}
-
-.quick-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 7px;
-}
-
-.q-btn {
-  height: 42px;
-  border-radius: 9px;
-  border: 1.5px solid var(--line);
-  font-size: 16px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.q-btn.minus {
-  background: #fff7ed;
-  border-color: #fdba74;
-  color: var(--accent);
-}
-
-.q-btn.plus {
-  background: #f0fdf4;
-  border-color: #86efac;
-  color: var(--green);
 }
 
 .sheet-actions {
@@ -478,18 +632,30 @@ body {
 }
 
 .btn-save {
-  height: 46px;
+  height: 48px;
   border: none;
   border-radius: 10px;
   background: var(--accent);
   color: var(--white);
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 800;
   cursor: pointer;
 }
 
+.btn-save.mode-add {
+  background: var(--green);
+}
+
+.btn-save.mode-sub {
+  background: var(--accent);
+}
+
+.btn-save.mode-set {
+  background: var(--blue);
+}
+
 .btn-del {
-  height: 46px;
+  height: 48px;
   padding: 0 18px;
   border: 1.5px solid #fecaca;
   border-radius: 10px;
@@ -531,25 +697,42 @@ body {
   border-color: #fecaca;
 }
 
+/* 带撤销按钮的 Toast */
 .toast {
   position: fixed;
   left: 50%;
   bottom: calc(58px + env(safe-area-inset-bottom));
   transform: translate(-50%, 14px);
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(15, 23, 42, 0.94);
   color: var(--white);
-  padding: 8px 16px;
+  padding: 8px 14px;
   border-radius: 999px;
   font-size: 14px;
   font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   opacity: 0;
   pointer-events: none;
   transition: all 0.2s ease;
   z-index: 90;
-  white-space: nowrap;
+  max-width: calc(100vw - 24px);
 }
 
 .toast.show {
   opacity: 1;
   transform: translate(-50%, 0);
+  pointer-events: auto;
+}
+
+.toast-undo {
+  border: none;
+  background: #f97316;
+  color: var(--white);
+  font-size: 13px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
 }

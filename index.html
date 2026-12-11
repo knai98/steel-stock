@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=7" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
 </head>
 <body>
   <div class="app">
@@ -24,13 +24,17 @@
       </div>
     </header>
 
-    <!-- 极简搜索栏 -->
-    <div class="search-bar">
-      <input type="search" id="searchInput" placeholder="搜索品名或规格..." autocomplete="off" />
-      <button type="button" class="clear-btn" id="btnClearSearch" style="display:none;" aria-label="清空">✕</button>
+    <!-- 吸顶筛选区：搜索栏（支持切纯数字键盘搜规格）+ 中文品名一键筛选条 -->
+    <div class="filter-sticky">
+      <div class="search-bar">
+        <input type="search" id="searchInput" inputmode="text" placeholder="输数字搜规格（如 50 / 16）或搜品名..." autocomplete="off" />
+        <button type="button" class="clear-btn" id="btnClearSearch" style="display:none;" aria-label="清空">✕</button>
+        <button type="button" class="num-kbd-btn" id="btnNumKeyboard" title="切换数字键盘搜规格">123</button>
+      </div>
+      <div class="name-chips" id="nameChips" aria-label="按品名快速筛选"></div>
     </div>
 
-    <!-- 四列大字号纯表格（品名/规格 | 重量 | 单价 | 数量） -->
+    <!-- 四列紧凑表格（品名/规格 | 重量 | 单价 | 数量） -->
     <main class="table-wrap">
       <table class="steel-table" aria-label="钢材数量表格">
         <thead id="tableHead">
@@ -45,7 +49,7 @@
       </table>
 
       <div class="empty-tip" id="emptyTip" style="display:none;">
-        暂无记录，点击右上角「＋ 新增」添加钢材
+        暂无匹配的钢材记录
       </div>
     </main>
 
@@ -58,31 +62,45 @@
     </footer>
   </div>
 
-  <!-- 弹窗1：快速改数量 -->
+  <!-- 弹窗1：免心算快速加减数量（减货 / 加货 / 直改） -->
   <div class="modal-mask" id="qtyModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
-        <h2 id="qtyModalTitle">修改数量</h2>
+        <h2 id="qtyModalTitle">调整数量</h2>
         <button type="button" class="close-x" data-close="qtyModal">✕</button>
       </div>
+
+      <!-- 模式切换：减货 / 加货 / 改总数 -->
+      <div class="mode-bar" id="qtyModeBar">
+        <button type="button" class="mode-btn mode-sub active" data-mode="sub">－ 减货</button>
+        <button type="button" class="mode-btn mode-add" data-mode="add">＋ 加货</button>
+        <button type="button" class="mode-btn mode-set" data-mode="set">＝ 改总数</button>
+      </div>
+
       <form id="qtyForm" class="sheet-form">
-        <div class="qty-current-line">
-          当前数量：<strong id="qtyCurrentText">0</strong>
+        <!-- 实时算式预览，彻底免心算 -->
+        <div class="calc-preview" id="qtyCalcPreview">
+          <span class="pv-cur">现有 <strong id="qtyCurrentText">0</strong></span>
+          <span class="pv-op" id="qtyOpText">−</span>
+          <span class="pv-delta" id="qtyDeltaText">0</span>
+          <span class="pv-eq">＝</span>
+          <strong class="pv-res" id="qtyResultText">0</strong>
         </div>
-        <input type="number" step="any" min="0" inputmode="decimal" id="qtyInput" class="huge-input" required placeholder="输入新数量" />
-        <div class="quick-row">
-          <button type="button" class="q-btn minus" data-delta="-10">-10</button>
-          <button type="button" class="q-btn minus" data-delta="-1">-1</button>
-          <button type="button" class="q-btn plus" data-delta="1">+1</button>
-          <button type="button" class="q-btn plus" data-delta="10">+10</button>
+
+        <input type="number" step="any" min="0" inputmode="decimal" id="qtyInput" class="huge-input" required placeholder="输入拉走数量" />
+
+        <!-- 快捷凑数芯片 -->
+        <div class="quick-grid" id="qtyQuickGrid">
+          <button type="button" class="q-chip" data-val="1">+1</button>
+          <button type="button" class="q-chip" data-val="5">+5</button>
+          <button type="button" class="q-chip" data-val="10">+10</button>
+          <button type="button" class="q-chip" data-val="20">+20</button>
+          <button type="button" class="q-chip" data-val="50">+50</button>
+          <button type="button" class="q-chip" data-val="100">+100</button>
+          <button type="button" class="q-chip q-chip-clear" data-val="clear">清零</button>
         </div>
-        <div class="quick-row">
-          <button type="button" class="q-btn minus" data-delta="-100">-100</button>
-          <button type="button" class="q-btn minus" data-delta="-50">-50</button>
-          <button type="button" class="q-btn plus" data-delta="50">+50</button>
-          <button type="button" class="q-btn plus" data-delta="100">+100</button>
-        </div>
-        <button type="submit" class="btn-save">确定修改</button>
+
+        <button type="submit" class="btn-save mode-sub" id="qtySubmitBtn">确认减货</button>
       </form>
     </div>
   </div>
@@ -196,7 +214,12 @@
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
-  <script src="./app.js?v=7"></script>
+  <!-- 支持一键撤销的轻提示条 -->
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span id="toastMsg"></span>
+    <button type="button" class="toast-undo" id="btnToastUndo" style="display:none;">撤销</button>
+  </div>
+
+  <script src="./app.js?v=8"></script>
 </body>
 </html>

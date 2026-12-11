@@ -1,6 +1,6 @@
 /**
  * 钢材数量表 - 极简纯表格版（品名/规格 | 重量 | 单价 | 数量）
- * 手机窄屏四列宽敞排版，大位数清晰不挤压
+ * 支持：中文品名零打字筛选、纯数字搜规格、免心算加减货、一键撤销、拼音首字母自动排序
  */
 (() => {
   'use strict';
@@ -18,9 +18,13 @@
   const state = {
     items: [],
     search: '',
+    selectedName: '全部',
+    numKeyboardMode: false,
     editingQtyId: null,
+    qtyMode: 'sub', // sub(减货) | add(加货) | set(改总数)
     editingPriceId: null,
-    editingWeightId: null
+    editingWeightId: null,
+    lastUndo: null // { id, field, oldVal, label }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -41,7 +45,6 @@
     return num.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
   }
 
-  /** 按字符长度微调字号，防止大位数撑爆窄屏单元格 */
   function lenClass(str) {
     const len = String(str).length;
     if (len >= 7) return 'len-lg';
@@ -57,16 +60,110 @@
       .replace(/"/g, '&quot;');
   }
 
+  /** 带可选「撤销」按钮的轻提示 */
   let toastTimer = null;
-  function toast(msg) {
+  function toast(msg, undoInfo = null) {
     const el = $('toast');
-    el.textContent = msg;
+    const msgEl = $('toastMsg');
+    const undoBtn = $('btnToastUndo');
+    msgEl.textContent = msg;
+    state.lastUndo = undoInfo;
+    undoBtn.style.display = undoInfo ? 'inline-block' : 'none';
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+    toastTimer = setTimeout(() => {
+      el.classList.remove('show');
+      state.lastUndo = null;
+    }, undoInfo ? 4500 : 1800);
   }
 
-  /** 读取本地数据（无缝兼容旧版，自动补全 weight / price） */
+  function runUndo() {
+    const u = state.lastUndo;
+    if (!u) return;
+    const item = state.items.find((i) => i.id === u.id);
+    if (item) {
+      item[u.field] = u.oldVal;
+      saveData();
+      render();
+    }
+    state.lastUndo = null;
+    toast(`已撤销：${u.label} 恢复为 ${fmtNum(u.oldVal)}`);
+  }
+
+  /** 钢材常见首字与多音字拼音首字母精准表 */
+  const FIRST_LETTER_MAP = {
+    '槽': 'C', '彩': 'C', '长': 'C', '车': 'C', '船': 'C', '纯': 'C', '磁': 'C',
+    '镀': 'D', '带': 'D', '低': 'D', '电': 'D', '吊': 'D', '顶': 'D', '锻': 'D', '大': 'D', '单': 'D',
+    '方': 'F', '法': 'F', '防': 'F', '封': 'F', '覆': 'F',
+    '工': 'G', '钢': 'G', '高': 'G', '轨': 'G', '管': 'G', '光': 'G', '国': 'G', '硅': 'G', '铬': 'G', '滚': 'G', '挂': 'G',
+    '焊': 'H', '黑': 'H', '花': 'H', '合': 'H', '厚': 'H', '红': 'H', '黄': 'H', '护': 'H', '滑': 'H', '环': 'H',
+    '角': 'J', '矩': 'J', '卷': 'J', '精': 'J', '加': 'J', '脚': 'J', '筋': 'J', '建': 'J', '结': 'J', '金': 'J',
+    '开': 'K', '卡': 'K', '空': 'K', '抗': 'K', '扣': 'K',
+    '螺': 'L', '冷': 'L', '铝': 'L', '六': 'L', '拉': 'L', '龙': 'L', '菱': 'L', '楼': 'L', '连': 'L', '绿': 'L',
+    '锰': 'M', '镁': 'M', '模': 'M', '铆': 'M', '门': 'M', '磨': 'M', '马': 'M',
+    '耐': 'N', '镍': 'N', '内': 'N', '扭': 'N',
+    '盘': 'P', '平': 'P', '普': 'P', '喷': 'P', '坡': 'P', '排': 'P', '配': 'P',
+    '轻': 'Q', '球': 'Q', '桥': 'Q', '切': 'Q', '强': 'Q', '铅': 'Q', '漆': 'Q',
+    '热': 'R', '软': 'R', '熔': 'R',
+    '三': 'S', '丝': 'S', '双': 'S', '四': 'S', '水': 'S', '酸': 'S', '塑': 'S', '竖': 'S', '伸': 'S',
+    '铁': 'T', '铜': 'T', '碳': 'T', '弹': 'T', '条': 'T', '钛': 'T', '调': 'T', '套': 'T', '通': 'T', '梯': 'T', '涂': 'T',
+    '无': 'W', '弯': 'W', '网': 'W', '瓦': 'W', '外': 'W', '微': 'W', '围': 'W', '五': 'W',
+    '线': 'X', '型': 'X', '锌': 'X', '锡': 'X', '斜': 'X', '新': 'X', '小': 'X', '细': 'X', '箱': 'X',
+    '圆': 'Y', '异': 'Y', '压': 'Y', '延': 'Y', '阳': 'Y', '硬': 'Y', '预': 'Y', '优': 'Y', '油': 'Y',
+    '中': 'Z', '重': 'Z', '直': 'Z', '桩': 'Z', '轴': 'Z', '轧': 'Z', '铸': 'Z', '装': 'Z', '支': 'Z', '柱': 'Z', '折': 'Z', '紫': 'Z', '自': 'Z',
+    '不': 'B', '扁': 'B', '板': 'B', '薄': 'B', '白': 'B', '棒': 'B', '包': 'B', '标': 'B', '保': 'B', '半': 'B', '边': 'B', '波': 'B',
+    '艾': 'A', '安': 'A', '奥': 'A', '凹': 'A',
+    '二': 'E', '耳': 'E'
+  };
+
+  const PINYIN_BOUNDARIES = [
+    ['A', '阿'], ['B', '芭'], ['C', '擦'], ['D', '搭'], ['E', '蛾'],
+    ['F', '发'], ['G', '噶'], ['H', '哈'], ['J', '击'], ['K', '喀'],
+    ['L', '垃'], ['M', '妈'], ['N', '拿'], ['O', '哦'], ['P', '啪'],
+    ['Q', '期'], ['R', '然'], ['S', '撒'], ['T', '塌'], ['W', '挖'],
+    ['X', '昔'], ['Y', '压'], ['Z', '匝']
+  ];
+
+  const zhPinyinCollator =
+    typeof Intl !== 'undefined' && Intl.Collator
+      ? new Intl.Collator('zh-CN-u-co-pinyin', { sensitivity: 'base', numeric: true })
+      : null;
+
+  function zhCompare(a, b) {
+    if (zhPinyinCollator) return zhPinyinCollator.compare(a, b);
+    return String(a).localeCompare(String(b), 'zh-CN', { numeric: true });
+  }
+
+  function getFirstPinyinLetter(name) {
+    const ch = String(name || '').trim().charAt(0);
+    if (!ch) return '~';
+    if (/[a-zA-Z]/.test(ch)) return ch.toUpperCase();
+    if (FIRST_LETTER_MAP[ch]) return FIRST_LETTER_MAP[ch];
+    if (/[\u4e00-\u9fff]/.test(ch)) {
+      let letter = 'Z';
+      for (let i = PINYIN_BOUNDARIES.length - 1; i >= 0; i--) {
+        if (zhCompare(ch, PINYIN_BOUNDARIES[i][1]) >= 0) {
+          letter = PINYIN_BOUNDARIES[i][0];
+          break;
+        }
+      }
+      return letter;
+    }
+    return '~';
+  }
+
+  function sortItemsByPinyin(list) {
+    return [...list].sort((a, b) => {
+      const la = getFirstPinyinLetter(a.name);
+      const lb = getFirstPinyinLetter(b.name);
+      if (la !== lb) return la < lb ? -1 : 1;
+      const nameDiff = zhCompare(a.name || '', b.name || '');
+      if (nameDiff !== 0) return nameDiff;
+      return zhCompare(a.spec || '', b.spec || '');
+    });
+  }
+
+  /** 读取本地数据 */
   function loadData() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -95,94 +192,35 @@
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state.items));
   }
 
-  /** 钢材常见首字与多音字拼音首字母精准表（兼容各手机浏览器） */
-  const FIRST_LETTER_MAP = {
-    '槽': 'C', '彩': 'C', '长': 'C', '车': 'C', '船': 'C', '纯': 'C', '磁': 'C',
-    '镀': 'D', '带': 'D', '低': 'D', '电': 'D', '吊': 'D', '顶': 'D', '锻': 'D', '大': 'D', '单': 'D',
-    '方': 'F', '法': 'F', '防': 'F', '封': 'F', '覆': 'F',
-    '工': 'G', '钢': 'G', '高': 'G', '轨': 'G', '管': 'G', '光': 'G', '国': 'G', '硅': 'G', '铬': 'G', '滚': 'G', '挂': 'G',
-    '焊': 'H', '黑': 'H', '花': 'H', '合': 'H', '厚': 'H', '红': 'H', '黄': 'H', '护': 'H', '滑': 'H', '环': 'H',
-    '角': 'J', '矩': 'J', '卷': 'J', '精': 'J', '加': 'J', '脚': 'J', '筋': 'J', '建': 'J', '结': 'J', '金': 'J',
-    '开': 'K', '卡': 'K', '空': 'K', '抗': 'K', '扣': 'K',
-    '螺': 'L', '冷': 'L', '铝': 'L', '六': 'L', '拉': 'L', '龙': 'L', '菱': 'L', '楼': 'L', '连': 'L', '绿': 'L',
-    '锰': 'M', '镁': 'M', '模': 'M', '铆': 'M', '门': 'M', '磨': 'M', '马': 'M',
-    '耐': 'N', '镍': 'N', '内': 'N', '扭': 'N',
-    '盘': 'P', '平': 'P', '普': 'P', '喷': 'P', '坡': 'P', '排': 'P', '配': 'P',
-    '轻': 'Q', '球': 'Q', '桥': 'Q', '切': 'Q', '强': 'Q', '铅': 'Q', '漆': 'Q',
-    '热': 'R', '软': 'R', '熔': 'R',
-    '三': 'S', '丝': 'S', '双': 'S', '四': 'S', '水': 'S', '酸': 'S', '塑': 'S', '竖': 'S', '伸': 'S',
-    '铁': 'T', '铜': 'T', '碳': 'T', '弹': 'T', '条': 'T', '钛': 'T', '调': 'T', '套': 'T', '通': 'T', '梯': 'T', '涂': 'T',
-    '无': 'W', '弯': 'W', '网': 'W', '瓦': 'W', '外': 'W', '微': 'W', '围': 'W', '五': 'W',
-    '线': 'X', '型': 'X', '锌': 'X', '锡': 'X', '斜': 'X', '新': 'X', '小': 'X', '细': 'X', '箱': 'X',
-    '圆': 'Y', '异': 'Y', '压': 'Y', '延': 'Y', '阳': 'Y', '硬': 'Y', '预': 'Y', '优': 'Y', '油': 'Y',
-    '中': 'Z', '重': 'Z', '直': 'Z', '桩': 'Z', '轴': 'Z', '轧': 'Z', '铸': 'Z', '装': 'Z', '支': 'Z', '柱': 'Z', '折': 'Z', '紫': 'Z', '自': 'Z',
-    '不': 'B', '扁': 'B', '板': 'B', '薄': 'B', '白': 'B', '棒': 'B', '包': 'B', '标': 'B', '保': 'B', '半': 'B', '边': 'B', '波': 'B',
-    '艾': 'A', '安': 'A', '奥': 'A', '凹': 'A',
-    '二': 'E', '耳': 'E'
-  };
-
-  /** GB2312 拼音首字母分段边界字（覆盖全部常用汉字） */
-  const PINYIN_BOUNDARIES = [
-    ['A', '阿'], ['B', '芭'], ['C', '擦'], ['D', '搭'], ['E', '蛾'],
-    ['F', '发'], ['G', '噶'], ['H', '哈'], ['J', '击'], ['K', '喀'],
-    ['L', '垃'], ['M', '妈'], ['N', '拿'], ['O', '哦'], ['P', '啪'],
-    ['Q', '期'], ['R', '然'], ['S', '撒'], ['T', '塌'], ['W', '挖'],
-    ['X', '昔'], ['Y', '压'], ['Z', '匝']
-  ];
-
-  const zhPinyinCollator =
-    typeof Intl !== 'undefined' && Intl.Collator
-      ? new Intl.Collator('zh-CN-u-co-pinyin', { sensitivity: 'base', numeric: true })
-      : null;
-
-  function zhCompare(a, b) {
-    if (zhPinyinCollator) return zhPinyinCollator.compare(a, b);
-    return String(a).localeCompare(String(b), 'zh-CN', { numeric: true });
-  }
-
-  /** 获取品名第一个字的拼音首字母（A-Z；英文字母直接大写；其他返回 '~' 排在末尾） */
-  function getFirstPinyinLetter(name) {
-    const ch = String(name || '').trim().charAt(0);
-    if (!ch) return '~';
-    if (/[a-zA-Z]/.test(ch)) return ch.toUpperCase();
-    if (FIRST_LETTER_MAP[ch]) return FIRST_LETTER_MAP[ch];
-    if (/[\u4e00-\u9fff]/.test(ch)) {
-      let letter = 'Z';
-      for (let i = PINYIN_BOUNDARIES.length - 1; i >= 0; i--) {
-        if (zhCompare(ch, PINYIN_BOUNDARIES[i][1]) >= 0) {
-          letter = PINYIN_BOUNDARIES[i][0];
-          break;
-        }
-      }
-      return letter;
+  /** 渲染顶部中文品名快捷按钮（工人免打字直接点） */
+  function renderNameChips() {
+    const wrap = $('nameChips');
+    const uniqueNames = Array.from(new Set(sortItemsByPinyin(state.items).map((i) => i.name).filter(Boolean)));
+    if (state.selectedName !== '全部' && !uniqueNames.includes(state.selectedName)) {
+      state.selectedName = '全部';
     }
-    return '~';
-  }
-
-  /** 按品名首字拼音首字母 A->Z 排序，同字母按品名拼音，同品名按规格自然数字序 */
-  function sortItemsByPinyin(list) {
-    return [...list].sort((a, b) => {
-      const la = getFirstPinyinLetter(a.name);
-      const lb = getFirstPinyinLetter(b.name);
-      if (la !== lb) return la < lb ? -1 : 1;
-      const nameDiff = zhCompare(a.name || '', b.name || '');
-      if (nameDiff !== 0) return nameDiff;
-      return zhCompare(a.spec || '', b.spec || '');
-    });
+    const chips = ['全部', ...uniqueNames];
+    wrap.innerHTML = chips
+      .map(
+        (name) =>
+          `<button type="button" class="name-chip ${state.selectedName === name ? 'active' : ''}" data-name="${esc(name)}">${esc(name)}</button>`
+      )
+      .join('');
   }
 
   function getFiltered() {
     const kw = state.search.trim().toLowerCase();
-    const matched = !kw
-      ? state.items
-      : state.items.filter(
-          (i) => i.name.toLowerCase().includes(kw) || i.spec.toLowerCase().includes(kw)
-        );
+    const matched = state.items.filter((i) => {
+      if (state.selectedName !== '全部' && i.name !== state.selectedName) return false;
+      if (!kw) return true;
+      return i.name.toLowerCase().includes(kw) || i.spec.toLowerCase().includes(kw);
+    });
     return sortItemsByPinyin(matched);
   }
 
   /** 渲染四列纯表格 */
   function render() {
+    renderNameChips();
     const list = getFiltered();
     const tbody = $('tableBody');
     const empty = $('emptyTip');
@@ -249,18 +287,85 @@
     el.setAttribute('aria-hidden', 'true');
   }
 
-  /** 打开改数量弹窗 */
+  /** 免心算加减数量弹窗逻辑 */
+  function updateQtyModalUI() {
+    const item = state.items.find((i) => i.id === state.editingQtyId);
+    if (!item) return;
+
+    document.querySelectorAll('#qtyModeBar .mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === state.qtyMode);
+    });
+
+    const input = $('qtyInput');
+    const opEl = $('qtyOpText');
+    const submitBtn = $('qtySubmitBtn');
+    const quickGrid = $('qtyQuickGrid');
+    submitBtn.className = `btn-save mode-${state.qtyMode}`;
+
+    if (state.qtyMode === 'sub') {
+      input.placeholder = '输入减掉的数量（拉走多少）';
+      opEl.textContent = '−';
+      opEl.className = 'pv-op';
+      submitBtn.textContent = '确认减货';
+      quickGrid.style.display = 'grid';
+    } else if (state.qtyMode === 'add') {
+      input.placeholder = '输入增加的数量（进货多少）';
+      opEl.textContent = '+';
+      opEl.className = 'pv-op op-add';
+      submitBtn.textContent = '确认加货';
+      quickGrid.style.display = 'grid';
+    } else {
+      input.placeholder = '直接输入最终总数量';
+      opEl.textContent = '→';
+      opEl.className = 'pv-op op-set';
+      submitBtn.textContent = '确认改成此数';
+      quickGrid.style.display = 'none';
+    }
+
+    updateQtyPreview();
+  }
+
+  function updateQtyPreview() {
+    const item = state.items.find((i) => i.id === state.editingQtyId);
+    if (!item) return;
+
+    const cur = Number(item.qty) || 0;
+    const raw = parseFloat($('qtyInput').value);
+    const val = Number.isFinite(raw) && raw >= 0 ? raw : 0;
+
+    $('qtyCurrentText').textContent = fmtNum(cur);
+    const deltaEl = $('qtyDeltaText');
+    const resEl = $('qtyResultText');
+
+    let next = cur;
+    let isWarn = false;
+    if (state.qtyMode === 'sub') {
+      deltaEl.textContent = fmtNum(val);
+      if (val > cur) isWarn = true;
+      next = Math.max(0, cur - val);
+    } else if (state.qtyMode === 'add') {
+      deltaEl.textContent = fmtNum(val);
+      next = cur + val;
+    } else {
+      deltaEl.textContent = '改为';
+      next = Number.isFinite(raw) && raw >= 0 ? raw : cur;
+    }
+
+    resEl.textContent = isWarn ? '0 (不足归零)' : fmtNum(next);
+    resEl.classList.toggle('is-warn', isWarn);
+  }
+
   function openQtyModal(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
     state.editingQtyId = id;
     $('qtyModalTitle').textContent = `${item.name}（${item.spec}）`;
-    $('qtyCurrentText').textContent = fmtNum(item.qty);
-    $('qtyInput').value = fmtNum(item.qty);
+    $('qtyInput').value = state.qtyMode === 'set' ? fmtNum(item.qty) : '';
+    updateQtyModalUI();
     openModal('qtyModal');
     setTimeout(() => {
       $('qtyInput').focus();
-      $('qtyInput').select();
+      if (state.qtyMode === 'set') $('qtyInput').select();
     }, 80);
   }
 
@@ -299,14 +404,14 @@
     const item = id ? state.items.find((i) => i.id === id) : null;
     $('itemModalTitle').textContent = item ? '修改钢材记录' : '新增钢材';
     $('editId').value = item ? item.id : '';
-    $('fieldName').value = item ? item.name : '';
+    $('fieldName').value = item ? item.name : state.selectedName !== '全部' ? state.selectedName : '';
     $('fieldSpec').value = item ? item.spec : '';
     $('fieldWeight').value = item && item.weight ? fmtNum(item.weight) : '';
     $('fieldPrice').value = item && item.price ? fmtNum(item.price) : '';
     $('fieldQty').value = item ? fmtNum(item.qty) : '';
     $('btnDelete').style.display = item ? 'inline-block' : 'none';
     openModal('itemModal');
-    setTimeout(() => $('fieldName').focus(), 80);
+    setTimeout(() => (item || state.selectedName === '全部' ? $('fieldName') : $('fieldSpec')).focus(), 80);
   }
 
   /** 导出与备份 */
@@ -416,16 +521,36 @@
   }
 
   function bindEvents() {
-    // 搜索
-    $('searchInput').addEventListener('input', (e) => {
+    // 搜索与纯数字键盘切换
+    const searchInput = $('searchInput');
+    searchInput.addEventListener('input', (e) => {
       state.search = e.target.value;
       $('btnClearSearch').style.display = state.search ? 'inline-block' : 'none';
       render();
     });
     $('btnClearSearch').addEventListener('click', () => {
       state.search = '';
-      $('searchInput').value = '';
+      searchInput.value = '';
       $('btnClearSearch').style.display = 'none';
+      render();
+    });
+    $('btnNumKeyboard').addEventListener('click', () => {
+      state.numKeyboardMode = !state.numKeyboardMode;
+      const btn = $('btnNumKeyboard');
+      btn.classList.toggle('active', state.numKeyboardMode);
+      searchInput.setAttribute('inputmode', state.numKeyboardMode ? 'decimal' : 'text');
+      searchInput.placeholder = state.numKeyboardMode
+        ? '纯数字搜规格（如 50 / 16 / 10）...'
+        : '输数字搜规格（如 50 / 16）或搜品名...';
+      searchInput.focus();
+    });
+
+    // 中文品名一键筛选
+    $('nameChips').addEventListener('click', (e) => {
+      const chip = e.target.closest('.name-chip');
+      if (!chip) return;
+      const target = chip.dataset.name;
+      state.selectedName = state.selectedName === target ? '全部' : target;
       render();
     });
 
@@ -444,6 +569,9 @@
     $('btnAdd').addEventListener('click', () => openItemModal(null));
     $('btnMore').addEventListener('click', () => openModal('moreModal'));
 
+    // Toast 撤销按钮
+    $('btnToastUndo').addEventListener('click', runUndo);
+
     // 关闭弹窗
     document.querySelectorAll('[data-close]').forEach((b) => {
       b.addEventListener('click', () => closeModal(b.dataset.close));
@@ -454,54 +582,93 @@
       });
     });
 
-    // 改数量快捷按钮
-    document.querySelectorAll('.q-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const cur = parseFloat($('qtyInput').value) || 0;
-        const delta = parseFloat(btn.dataset.delta) || 0;
-        $('qtyInput').value = fmtNum(Math.max(0, cur + delta));
-      });
+    // 数量弹窗模式切换（减货 / 加货 / 改总数）
+    $('qtyModeBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn) return;
+      state.qtyMode = btn.dataset.mode;
+      const item = state.items.find((i) => i.id === state.editingQtyId);
+      $('qtyInput').value = state.qtyMode === 'set' && item ? fmtNum(item.qty) : '';
+      updateQtyModalUI();
+      $('qtyInput').focus();
     });
 
+    $('qtyInput').addEventListener('input', updateQtyPreview);
+
+    // 快捷凑数按钮
+    $('qtyQuickGrid').addEventListener('click', (e) => {
+      const chip = e.target.closest('.q-chip');
+      if (!chip) return;
+      const v = chip.dataset.val;
+      if (v === 'clear') {
+        $('qtyInput').value = '';
+      } else {
+        const cur = parseFloat($('qtyInput').value) || 0;
+        $('qtyInput').value = fmtNum(cur + Number(v));
+      }
+      updateQtyPreview();
+    });
+
+    // 数量弹窗提交（免心算 + 一键撤销）
     $('qtyForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('qtyInput').value);
       if (!Number.isFinite(val) || val < 0) return toast('请输入有效数字');
       const item = state.items.find((i) => i.id === state.editingQtyId);
       if (!item) return;
-      item.qty = Number(val.toFixed(4));
+
+      const oldQty = Number(item.qty) || 0;
+      let nextQty = oldQty;
+      let msg = '';
+
+      if (state.qtyMode === 'sub') {
+        if (val === 0) return toast('请输入减掉的数量');
+        nextQty = Math.max(0, Number((oldQty - val).toFixed(4)));
+        msg = `${item.name} −${fmtNum(val)}（剩 ${fmtNum(nextQty)}）`;
+      } else if (state.qtyMode === 'add') {
+        if (val === 0) return toast('请输入增加的数量');
+        nextQty = Number((oldQty + val).toFixed(4));
+        msg = `${item.name} +${fmtNum(val)}（现 ${fmtNum(nextQty)}）`;
+      } else {
+        nextQty = Number(val.toFixed(4));
+        msg = `${item.name} 已改为 ${fmtNum(nextQty)}`;
+      }
+
+      item.qty = nextQty;
       saveData();
       render();
       closeModal('qtyModal');
-      toast('数量已更新');
+      toast(msg, { id: item.id, field: 'qty', oldVal: oldQty, label: `${item.name}数量` });
     });
 
-    // 改单价提交
+    // 改单价提交（带撤销）
     $('priceForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('priceInput').value);
       if (!Number.isFinite(val) || val < 0) return toast('请输入有效单价');
       const item = state.items.find((i) => i.id === state.editingPriceId);
       if (!item) return;
+      const oldPrice = Number(item.price) || 0;
       item.price = Number(val.toFixed(4));
       saveData();
       render();
       closeModal('priceModal');
-      toast('单价已更新');
+      toast(`单价已改为 ${fmtNum(item.price)}`, { id: item.id, field: 'price', oldVal: oldPrice, label: `${item.name}单价` });
     });
 
-    // 改重量提交
+    // 改重量提交（带撤销）
     $('weightForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('weightInput').value);
       if (!Number.isFinite(val) || val < 0) return toast('请输入有效重量');
       const item = state.items.find((i) => i.id === state.editingWeightId);
       if (!item) return;
+      const oldWeight = Number(item.weight) || 0;
       item.weight = Number(val.toFixed(4));
       saveData();
       render();
       closeModal('weightModal');
-      toast('重量已更新');
+      toast(`重量已改为 ${fmtNum(item.weight)}`, { id: item.id, field: 'weight', oldVal: oldWeight, label: `${item.name}重量` });
     });
 
     // 新增 / 编辑整行提交
@@ -577,7 +744,7 @@
     });
   }
 
-  /** 确保表头与当前数据结构严格一致，并检测旧版 HTML 缓存自动自愈 */
+  /** 确保表头与最新 DOM 一致，旧缓存自动自愈刷新 */
   function ensureFreshDom() {
     const thead = document.querySelector('.steel-table thead');
     if (thead) {
@@ -590,15 +757,14 @@
         </tr>
       `;
     }
-    // 如果旧缓存的 index.html 缺少新版 DOM（如 weightModal 或 totalWeight），自动清缓存刷新一次
-    if ((!$('weightModal') || !$('totalWeight')) && !sessionStorage.getItem('steel_reloaded_v7')) {
-      sessionStorage.setItem('steel_reloaded_v7', '1');
+    if ((!$('nameChips') || !$('qtyModeBar') || !$('btnToastUndo')) && !sessionStorage.getItem('steel_reloaded_v8')) {
+      sessionStorage.setItem('steel_reloaded_v8', '1');
       if ('caches' in window) {
         caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
-          location.replace(`${location.pathname}?v=7`);
+          location.replace(`${location.pathname}?v=8`);
         });
       } else {
-        location.replace(`${location.pathname}?v=7`);
+        location.replace(`${location.pathname}?v=8`);
       }
       return false;
     }
@@ -617,7 +783,7 @@
         refreshing = true;
         location.reload();
       });
-      navigator.serviceWorker.register('./sw.js?v=7').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=8').then((reg) => {
         reg.update().catch(() => {});
       }).catch(() => {});
     }
