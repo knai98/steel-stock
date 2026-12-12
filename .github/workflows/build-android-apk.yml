@@ -1,0 +1,366 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SVG converter
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin zip
+
+      - name: Generate Android app source and icons
+        run: |
+          mkdir -p build_apk/src/com/steelstock/app
+          mkdir -p build_apk/res/values
+          mkdir -p build_apk/res/mipmap-mdpi build_apk/res/mipmap-hdpi build_apk/res/mipmap-xhdpi build_apk/res/mipmap-xxhdpi build_apk/res/mipmap-xxxhdpi
+          mkdir -p build_apk/gen build_apk/classes build_apk/dex_out
+
+          # 将仓库的 icon.svg 转为各分辨率 PNG 桌面图标
+          rsvg-convert -w 48  -h 48  icon.svg -o build_apk/res/mipmap-mdpi/ic_launcher.png
+          rsvg-convert -w 72  -h 72  icon.svg -o build_apk/res/mipmap-hdpi/ic_launcher.png
+          rsvg-convert -w 96  -h 96  icon.svg -o build_apk/res/mipmap-xhdpi/ic_launcher.png
+          rsvg-convert -w 144 -h 144 icon.svg -o build_apk/res/mipmap-xxhdpi/ic_launcher.png
+          rsvg-convert -w 192 -h 192 icon.svg -o build_apk/res/mipmap-xxxhdpi/ic_launcher.png
+
+          cat <<'EOF' > build_apk/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:statusBarColor">#1E293B</item>
+                  <item name="android:navigationBarColor">#1E293B</item>
+                  <item name="android:windowBackground">#1E293B</item>
+              </style>
+          </resources>
+          EOF
+
+          cat <<'EOF' > build_apk/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.steelstock.app"
+              android:versionCode="1"
+              android:versionName="1.0">
+
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="钢材数量表"
+                  android:supportsRtl="true"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat <<'EOF' > build_apk/src/com/steelstock/app/MainActivity.java
+          package com.steelstock.app;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.view.KeyEvent;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.JsResult;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+              private static final String APP_URL = "https://knai98.github.io/steel-stock/";
+              private static final int FILE_CHOOSER_REQ = 1001;
+
+              private WebView webView;
+              private ValueCallback<Uri[]> filePathCallback;
+              private long lastBackPress = 0L;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  webView = new WebView(this);
+                  setContentView(webView);
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+                  settings.setUseWideViewPort(true);
+                  settings.setLoadWithOverviewMode(true);
+                  settings.setSupportZoom(false);
+                  settings.setBuiltInZoomControls(false);
+
+                  webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          Uri uri = request.getUrl();
+                          String host = uri != null ? uri.getHost() : "";
+                          if (host != null && (host.endsWith("github.io") || host.endsWith("supabase.co"))) {
+                              return false;
+                          }
+                          try {
+                              startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                          } catch (Exception ignored) {}
+                          return true;
+                      }
+
+                      @Override
+                      public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                          if (request != null && request.isForMainFrame()) {
+                              String html = "<html><body style='font-family:sans-serif;text-align:center;padding:60px 20px;background:#f8fafc;color:#1e293b;'>"
+                                      + "<h2>网络连接异常</h2>"
+                                      + "<p style='color:#64748b;'>请检查手机网络后点击下方重试</p>"
+                                      + "<button onclick=\"location.href='" + APP_URL + "'\" style='padding:12px 28px;font-size:16px;font-weight:bold;background:#ea580c;color:#fff;border:none;border-radius:10px;'>重新加载</button>"
+                                      + "</body></html>";
+                              view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+                          }
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
+                          new AlertDialog.Builder(MainActivity.this)
+                                  .setTitle("提示")
+                                  .setMessage(message)
+                                  .setPositiveButton("确定", (d, w) -> result.confirm())
+                                  .setOnCancelListener(d -> result.cancel())
+                                  .show();
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+                          new AlertDialog.Builder(MainActivity.this)
+                                  .setTitle("确认操作")
+                                  .setMessage(message)
+                                  .setPositiveButton("确定", (d, w) -> result.confirm())
+                                  .setNegativeButton("取消", (d, w) -> result.cancel())
+                                  .setOnCancelListener(d -> result.cancel())
+                                  .show();
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                          if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
+                          filePathCallback = callback;
+                          try {
+                              Intent intent = params.createIntent();
+                              startActivityForResult(intent, FILE_CHOOSER_REQ);
+                              return true;
+                          } catch (Exception e) {
+                              filePathCallback = null;
+                              Toast.makeText(MainActivity.this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                              return false;
+                          }
+                      }
+                  });
+
+                  if (savedInstanceState != null) {
+                      webView.restoreState(savedInstanceState);
+                  } else {
+                      webView.loadUrl(APP_URL);
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode == FILE_CHOOSER_REQ && filePathCallback != null) {
+                      Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                      filePathCallback.onReceiveValue(results);
+                      filePathCallback = null;
+                      return;
+                  }
+                  super.onActivityResult(requestCode, resultCode, data);
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+                  if (webView != null) {
+                      webView.saveState(outState);
+                  }
+              }
+
+              @Override
+              public boolean onKeyDown(int keyCode, KeyEvent event) {
+                  if (keyCode == KeyEvent.KEYCODE_BACK) {
+                      if (webView != null && webView.canGoBack()) {
+                          webView.goBack();
+                          return true;
+                      }
+                      long now = System.currentTimeMillis();
+                      if (now - lastBackPress < 2000) {
+                          finish();
+                      } else {
+                          lastBackPress = now;
+                          Toast.makeText(this, "再按一次退出钢材数量表", Toast.LENGTH_SHORT).show();
+                      }
+                      return true;
+                  }
+                  return super.onKeyDown(keyCode, event);
+              }
+
+              private class AndroidBridge {
+                  @JavascriptInterface
+                  public void copyText(final String text) {
+                      runOnUiThread(() -> {
+                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                          if (cm != null) {
+                              cm.setPrimaryClip(ClipData.newPlainText("钢材数量表", text));
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public boolean saveTextFile(final String filename, final String content, final String mimeType) {
+                      try {
+                          byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                          String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType.split(";")[0] : "application/octet-stream";
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentResolver resolver = getContentResolver();
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+                              values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                              values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                              Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                              if (uri == null) return false;
+                              try (OutputStream os = resolver.openOutputStream(uri)) {
+                                  if (os == null) return false;
+                                  os.write(bytes);
+                              }
+                          } else {
+                              File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                              if (dir == null) dir = getFilesDir();
+                              File out = new File(dir, filename);
+                              try (FileOutputStream fos = new FileOutputStream(out)) {
+                                  fos.write(bytes);
+                              }
+                          }
+                          runOnUiThread(() -> Toast.makeText(MainActivity.this, "已保存到手机下载目录：" + filename, Toast.LENGTH_LONG).show());
+                          return true;
+                      } catch (Exception e) {
+                          return false;
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile and sign Android APK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BUILD_TOOLS=$(ls -d "$SDK/build-tools/"* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$SDK/platforms/android-3"* | sort -V | tail -n 1)
+          ANDROID_JAR="$PLATFORM/android.jar"
+
+          echo "Using BUILD_TOOLS=$BUILD_TOOLS"
+          echo "Using ANDROID_JAR=$ANDROID_JAR"
+
+          cd build_apk
+          "$BUILD_TOOLS/aapt2" compile --dir res -o compiled_res.zip
+          "$BUILD_TOOLS/aapt2" link \
+            -o unaligned.apk \
+            -I "$ANDROID_JAR" \
+            --manifest AndroidManifest.xml \
+            --java gen \
+            compiled_res.zip \
+            --min-sdk-version 24 \
+            --target-sdk-version 34 \
+            --version-code 1 \
+            --version-name "1.0"
+
+          javac --release 11 -encoding UTF-8 -classpath "$ANDROID_JAR" -d classes \
+            gen/com/steelstock/app/R.java \
+            src/com/steelstock/app/MainActivity.java
+
+          "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 24 --output dex_out $(find classes -name "*.class")
+          zip -j unaligned.apk dex_out/classes.dex
+
+          "$BUILD_TOOLS/zipalign" -f 4 unaligned.apk aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore release.jks \
+            -storepass steelstock2026 \
+            -keypass steelstock2026 \
+            -alias steelstock \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=SteelStock, OU=Warehouse, O=SteelStock, L=CN, ST=CN, C=CN"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.jks \
+            --ks-pass pass:steelstock2026 \
+            --ks-key-alias steelstock \
+            --key-pass pass:steelstock2026 \
+            --out ../steel-stock-v1.0.apk \
+            aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose ../steel-stock-v1.0.apk
+          ls -lh ../steel-stock-v1.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: steel-stock-apk
+          path: steel-stock-v1.0.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0 >/dev/null 2>&1; then
+            gh release upload v1.0 steel-stock-v1.0.apk --clobber
+          else
+            gh release create v1.0 steel-stock-v1.0.apk \
+              --title "钢材数量表 v1.0 安卓安装包" \
+              --notes "纯净轻量安卓安装包，直接下载安装即可全屏打开云端钢材数量表（仓库口令输入一次永久记住，后续网页更新无需重装）。"
+          fi
