@@ -658,6 +658,13 @@
 
   /** 导出与备份 */
   function downloadFile(filename, content, type) {
+    // 安卓 APK 内原生保存到手机“下载”文件夹
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveTextFile === 'function') {
+      try {
+        const saved = window.AndroidBridge.saveTextFile(filename, content, type);
+        if (saved) return;
+      } catch {}
+    }
     const blob = new Blob([content], { type });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -711,7 +718,11 @@
     const footer = footParts.length ? `\n合计：${footParts.join('  ')}` : '';
     const text = `【钢材数量表】\n${lines.join('\n')}${footer}`;
     try {
-      await navigator.clipboard.writeText(text);
+      if (window.AndroidBridge && typeof window.AndroidBridge.copyText === 'function') {
+        window.AndroidBridge.copyText(text);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
     } catch {
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -1041,14 +1052,14 @@
         </tr>
       `;
     }
-    if ((!$('pinGate') || !$('syncBadge')) && !sessionStorage.getItem('steel_reloaded_v9')) {
-      sessionStorage.setItem('steel_reloaded_v9', '1');
+    if ((!$('pinGate') || !$('syncBadge')) && !sessionStorage.getItem('steel_reloaded_v10')) {
+      sessionStorage.setItem('steel_reloaded_v10', '1');
       if ('caches' in window) {
         caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
-          location.replace(`${location.pathname}?v=9`);
+          location.replace(`${location.pathname}?v=10`);
         });
       } else {
-        location.replace(`${location.pathname}?v=9`);
+        location.replace(`${location.pathname}?v=10`);
       }
       return false;
     }
@@ -1073,7 +1084,7 @@
         refreshing = true;
         location.reload();
       });
-      navigator.serviceWorker.register('./sw.js?v=9').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=10').then((reg) => {
         reg.update().catch(() => {});
       }).catch(() => {});
     }
