@@ -1,10 +1,10 @@
-// 钢材数量表 - 离线缓存 Service Worker (v8)
-const CACHE_NAME = 'steel-stock-pwa-v8';
+// 钢材数量表 - 离线缓存 Service Worker (v9 云端同步版)
+const CACHE_NAME = 'steel-stock-pwa-v9';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=8',
-  './app.js?v=8',
+  './styles.css?v=9',
+  './app.js?v=9',
   './manifest.webmanifest',
   './icon.svg'
 ];
@@ -31,6 +31,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  // 云端数据库接口绝不缓存，始终直连 Supabase
+  if (event.request.url.includes('supabase.co')) return;
 
   event.respondWith(
     fetch(new Request(event.request, { cache: 'no-cache' }))

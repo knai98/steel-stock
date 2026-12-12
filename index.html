@@ -7,17 +7,45 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="钢材数量表" />
-  <title>钢材数量表</title>
+  <title>钢材数量表 · 云端版</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=8" />
+  <link rel="stylesheet" href="./styles.css?v=9" />
 </head>
 <body>
+  <!-- 口令验证门禁（首次打开需输入仓库口令，输对后本机永久记住） -->
+  <div class="pin-gate" id="pinGate" aria-hidden="true">
+    <div class="pin-card">
+      <img src="./icon.svg" alt="logo" class="pin-logo" />
+      <h2>钢材数量表 · 云端同步版</h2>
+      <p class="pin-desc">请输入仓库口令进入（本机输一次自动记住）</p>
+      <form id="pinForm" class="pin-form">
+        <input
+          type="password"
+          id="pinInput"
+          inputmode="numeric"
+          autocomplete="current-password"
+          placeholder="输入仓库口令"
+          maxlength="20"
+          required
+        />
+        <p class="pin-error" id="pinError"></p>
+        <button type="submit" class="btn-save" id="btnPinSubmit">进入云端库存</button>
+      </form>
+    </div>
+  </div>
+
   <div class="app">
-    <!-- 极简顶栏 -->
+    <!-- 极简顶栏 + 云端同步状态 -->
     <header class="topbar">
-      <h1 class="title">钢材数量表</h1>
+      <div class="title-wrap">
+        <h1 class="title">钢材数量表</h1>
+        <button type="button" class="sync-badge" id="syncBadge" title="点击立即刷新云端数据">
+          <span class="sync-dot" id="syncDot"></span>
+          <span id="syncText">连接中</span>
+        </button>
+      </div>
       <div class="topbar-btns">
         <button type="button" class="top-btn" id="btnMore">导出/备份</button>
         <button type="button" class="top-btn top-btn-add" id="btnAdd">＋ 新增</button>
@@ -70,7 +98,6 @@
         <button type="button" class="close-x" data-close="qtyModal">✕</button>
       </div>
 
-      <!-- 模式切换：减货 / 加货 / 改总数 -->
       <div class="mode-bar" id="qtyModeBar">
         <button type="button" class="mode-btn mode-sub active" data-mode="sub">－ 减货</button>
         <button type="button" class="mode-btn mode-add" data-mode="add">＋ 加货</button>
@@ -78,7 +105,6 @@
       </div>
 
       <form id="qtyForm" class="sheet-form">
-        <!-- 实时算式预览，彻底免心算 -->
         <div class="calc-preview" id="qtyCalcPreview">
           <span class="pv-cur">现有 <strong id="qtyCurrentText">0</strong></span>
           <span class="pv-op" id="qtyOpText">−</span>
@@ -89,7 +115,6 @@
 
         <input type="number" step="any" min="0" inputmode="decimal" id="qtyInput" class="huge-input" required placeholder="输入拉走数量" />
 
-        <!-- 快捷凑数芯片 -->
         <div class="quick-grid" id="qtyQuickGrid">
           <button type="button" class="q-chip" data-val="1">+1</button>
           <button type="button" class="q-chip" data-val="5">+5</button>
@@ -139,7 +164,7 @@
     </div>
   </div>
 
-  <!-- 弹窗4：新增 / 编辑整行（品名、规格、重量、单价、数量） -->
+  <!-- 弹窗4：新增 / 编辑整行 -->
   <div class="modal-mask" id="itemModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -153,23 +178,23 @@
             <span>品名</span>
             <input type="text" id="fieldName" required placeholder="如：镀锌钢管" list="nameList" />
             <datalist id="nameList">
+              <option value="方管"></option>
+              <option value="方矩管"></option>
+              <option value="圆管"></option>
               <option value="镀锌钢管"></option>
-              <option value="镀锌方管"></option>
-              <option value="黑方管"></option>
-              <option value="无缝钢管"></option>
-              <option value="工字钢"></option>
-              <option value="槽钢"></option>
               <option value="角钢"></option>
-              <option value="H型钢"></option>
-              <option value="钢板"></option>
-              <option value="螺纹钢"></option>
+              <option value="槽钢"></option>
+              <option value="工字钢"></option>
+              <option value="扁铁"></option>
               <option value="圆钢"></option>
-              <option value="扁钢"></option>
+              <option value="螺纹钢"></option>
+              <option value="网片"></option>
+              <option value="钢板"></option>
             </datalist>
           </label>
           <label class="form-field">
             <span>规格</span>
-            <input type="text" id="fieldSpec" required placeholder="如：DN50×3.0" />
+            <input type="text" id="fieldSpec" required placeholder="如：50×50×2.0" />
           </label>
         </div>
         <div class="form-row-3">
@@ -194,22 +219,24 @@
     </div>
   </div>
 
-  <!-- 弹窗5：导出与数据菜单 -->
+  <!-- 弹窗5：导出与备份菜单 -->
   <div class="modal-mask" id="moreModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
-        <h2>导出与备份</h2>
+        <h2>导出与云端管理</h2>
         <button type="button" class="close-x" data-close="moreModal">✕</button>
       </div>
       <div class="menu-list">
+        <button type="button" class="menu-btn" id="btnManualSync">☁️ 立即从云端刷新最新数据</button>
         <button type="button" class="menu-btn" id="btnCopyText">📋 复制纯文本清单（发微信）</button>
         <button type="button" class="menu-btn" id="btnExportCsv">📊 导出 Excel 表格 (CSV)</button>
         <button type="button" class="menu-btn" id="btnExportJson">💾 导出备份文件 (JSON)</button>
         <label class="menu-btn file-btn">
-          📥 从备份文件恢复
+          📥 从备份文件恢复并同步云端
           <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
         </label>
-        <button type="button" class="menu-btn menu-danger" id="btnClearAll">🗑️ 清空全部数据</button>
+        <button type="button" class="menu-btn" id="btnLogoutPin">🔒 锁定 / 重新输入口令</button>
+        <button type="button" class="menu-btn menu-danger" id="btnClearAll">🗑️ 清空云端全部数据</button>
       </div>
     </div>
   </div>
@@ -220,6 +247,6 @@
     <button type="button" class="toast-undo" id="btnToastUndo" style="display:none;">撤销</button>
   </div>
 
-  <script src="./app.js?v=8"></script>
+  <script src="./app.js?v=9"></script>
 </body>
 </html>

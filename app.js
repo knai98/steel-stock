@@ -1,30 +1,31 @@
 /**
- * 钢材数量表 - 极简纯表格版（品名/规格 | 重量 | 单价 | 数量）
- * 支持：中文品名零打字筛选、纯数字搜规格、免心算加减货、一键撤销、拼音首字母自动排序
+ * 钢材数量表 - 云端实时同步版 (v9)
+ * 后端：Supabase PostgreSQL + RLS 口令保护（不含明文密码）
+ * 特性：多台手机实时同步、本地离线缓存兜底、中文品名一键筛选、纯数字搜规格、免心算加减、一键撤销
  */
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'steel_stock_pwa_items_v1';
+  const SUPABASE_URL = 'https://slynjahbxojivdjjutds.supabase.co';
+  const SUPABASE_ANON_KEY =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNseW5qYWhieG9qaXZkamp1dGRzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMjgzNDIsImV4cCI6MjExMjYwNDM0Mn0.UkPmhMS5-VT9ruN_fQakVxfxRB7OveevWraILznpuiI';
 
-  const DEMO_ITEMS = [
-    { id: 'd1', name: '镀锌钢管', spec: 'DN50×3.0', weight: 326.5, price: 118, qty: 142 },
-    { id: 'd2', name: '镀锌方管', spec: '50×50×3.0', weight: 2860, price: 125.5, qty: 1080 },
-    { id: 'd3', name: '工字钢', spec: '16#', weight: 1476, price: 480, qty: 12 },
-    { id: 'd4', name: '槽钢', spec: '10#', weight: 1710, price: 245, qty: 285 },
-    { id: 'd5', name: '热轧钢板', spec: '10×1500×6000', weight: 5652, price: 3200, qty: 8 }
-  ];
+  const STORAGE_KEY_ITEMS = 'steel_stock_pwa_items_v1';
+  const STORAGE_KEY_PIN = 'steel_stock_warehouse_pin_v1';
 
   const state = {
+    pin: '',
     items: [],
     search: '',
     selectedName: '全部',
     numKeyboardMode: false,
     editingQtyId: null,
-    qtyMode: 'sub', // sub(减货) | add(加货) | set(改总数)
+    qtyMode: 'sub', // sub | add | set
     editingPriceId: null,
     editingWeightId: null,
-    lastUndo: null // { id, field, oldVal, label }
+    lastUndo: null,
+    syncTimer: null,
+    isPulling: false
   };
 
   const $ = (id) => document.getElementById(id);
@@ -60,6 +61,14 @@
       .replace(/"/g, '&quot;');
   }
 
+  /** 更新顶部云端状态灯 */
+  function setSyncStatus(status, text) {
+    const badge = $('syncBadge');
+    const txt = $('syncText');
+    badge.className = `sync-badge ${status}`;
+    txt.textContent = text;
+  }
+
   /** 带可选「撤销」按钮的轻提示 */
   let toastTimer = null;
   function toast(msg, undoInfo = null) {
@@ -74,20 +83,7 @@
     toastTimer = setTimeout(() => {
       el.classList.remove('show');
       state.lastUndo = null;
-    }, undoInfo ? 4500 : 1800);
-  }
-
-  function runUndo() {
-    const u = state.lastUndo;
-    if (!u) return;
-    const item = state.items.find((i) => i.id === u.id);
-    if (item) {
-      item[u.field] = u.oldVal;
-      saveData();
-      render();
-    }
-    state.lastUndo = null;
-    toast(`已撤销：${u.label} 恢复为 ${fmtNum(u.oldVal)}`);
+    }, undoInfo ? 4500 : 2000);
   }
 
   /** 钢材常见首字与多音字拼音首字母精准表 */
@@ -163,36 +159,288 @@
     });
   }
 
-  /** 读取本地数据 */
-  function loadData() {
+  /* ==================== Supabase REST 云端通信层 ==================== */
+  function sbHeaders(extra = {}) {
+    return {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+      'x-warehouse-pin': state.pin || '',
+      ...extra
+    };
+  }
+
+  async function sbFetch(path, options = {}) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+      ...options,
+      headers: sbHeaders(options.headers || {})
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}: ${errText}`);
+    }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  async function verifyPinRemote(pin) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/verify_warehouse_pin`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ input_pin: pin })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ok = await res.json();
+    return ok === true;
+  }
+
+  function saveLocalCache() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          state.items = parsed.map((i) => ({
-            id: i.id || uid(),
-            name: String(i.name || '').trim(),
-            spec: String(i.spec || '').trim(),
-            weight: Number(i.weight) || 0,
-            price: Number(i.price) || 0,
-            qty: Number(i.qty) || 0
-          }));
-          return;
-        }
+      localStorage.setItem(STORAGE_KEY_ITEMS, JSON.stringify(state.items));
+    } catch {}
+  }
+
+  function loadLocalCache() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_ITEMS);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        state.items = arr.map((i) => ({
+          id: String(i.id || uid()),
+          name: String(i.name || '').trim(),
+          spec: String(i.spec || '').trim(),
+          weight: Number(i.weight) || 0,
+          price: Number(i.price) || 0,
+          qty: Number(i.qty) || 0
+        }));
       }
-      state.items = DEMO_ITEMS.map((i) => ({ ...i }));
-      saveData();
-    } catch {
-      state.items = [];
+    } catch {}
+  }
+
+  /** 从云端拉取最新库存 */
+  async function pullFromCloud(silent = false) {
+    if (!state.pin || state.isPulling) return;
+    state.isPulling = true;
+    if (!silent) setSyncStatus('syncing', '同步中');
+    try {
+      const rows = await sbFetch('steel_items?select=id,name,spec,weight,price,qty&order=name.asc', {
+        method: 'GET',
+        cache: 'no-store'
+      });
+      if (Array.isArray(rows)) {
+        state.items = rows.map((r) => ({
+          id: String(r.id),
+          name: String(r.name || '').trim(),
+          spec: String(r.spec || '').trim(),
+          weight: Number(r.weight) || 0,
+          price: Number(r.price) || 0,
+          qty: Number(r.qty) || 0
+        }));
+        saveLocalCache();
+        render();
+        setSyncStatus('ok', '已同步');
+      }
+    } catch (err) {
+      console.error('拉取云端失败:', err);
+      setSyncStatus('err', '离线');
+      if (!silent) toast('网络不佳，当前显示本地缓存');
+    } finally {
+      state.isPulling = false;
     }
   }
 
-  function saveData() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.items));
+  /** 单条写入云端（新增或全字段更新） */
+  async function cloudUpsertItem(item) {
+    setSyncStatus('syncing', '保存中');
+    try {
+      await sbFetch('steel_items', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          id: item.id,
+          name: item.name,
+          spec: item.spec,
+          weight: Number(item.weight) || 0,
+          price: Number(item.price) || 0,
+          qty: Number(item.qty) || 0,
+          updated_at: new Date().toISOString()
+        })
+      });
+      setSyncStatus('ok', '已同步');
+      return true;
+    } catch (err) {
+      console.error('云端保存失败:', err);
+      setSyncStatus('err', '未同步');
+      toast('云端保存失败，请检查网络后重试');
+      return false;
+    }
   }
 
-  /** 渲染顶部中文品名快捷按钮（工人免打字直接点） */
+  /** 单条局部更新（只改单个字段，避免多手机同时改不同字段冲突） */
+  async function cloudPatchItem(id, patch) {
+    setSyncStatus('syncing', '保存中');
+    try {
+      await sbFetch(`steel_items?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
+      });
+      setSyncStatus('ok', '已同步');
+      return true;
+    } catch (err) {
+      console.error('云端更新失败:', err);
+      setSyncStatus('err', '未同步');
+      toast('云端同步失败，请检查网络');
+      return false;
+    }
+  }
+
+  /** 单条删除 */
+  async function cloudDeleteItem(id) {
+    setSyncStatus('syncing', '删除中');
+    try {
+      await sbFetch(`steel_items?id=eq.${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' }
+      });
+      setSyncStatus('ok', '已同步');
+      return true;
+    } catch (err) {
+      console.error('云端删除失败:', err);
+      setSyncStatus('err', '未同步');
+      toast('云端删除失败，请检查网络');
+      return false;
+    }
+  }
+
+  /** 批量替换云端数据（用于 JSON 备份恢复或清空） */
+  async function cloudReplaceAll(items) {
+    setSyncStatus('syncing', '上传中');
+    try {
+      await sbFetch('steel_items?id=neq.__keep_none__', {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' }
+      });
+      if (items.length > 0) {
+        const now = new Date().toISOString();
+        const payload = items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          spec: i.spec,
+          weight: Number(i.weight) || 0,
+          price: Number(i.price) || 0,
+          qty: Number(i.qty) || 0,
+          updated_at: now
+        }));
+        await sbFetch('steel_items', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify(payload)
+        });
+      }
+      setSyncStatus('ok', '已同步');
+      return true;
+    } catch (err) {
+      console.error('批量同步云端失败:', err);
+      setSyncStatus('err', '未同步');
+      toast('云端批量同步失败，请检查网络');
+      return false;
+    }
+  }
+
+  function hasAnyModalOpen() {
+    return Boolean(document.querySelector('.modal-mask.open'));
+  }
+
+  function startAutoSync() {
+    clearInterval(state.syncTimer);
+    state.syncTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !hasAnyModalOpen()) {
+        pullFromCloud(true);
+      }
+    }, 20000);
+  }
+
+  /* ==================== 口令门禁逻辑 ==================== */
+  function showPinGate(errMsg = '') {
+    $('pinError').textContent = errMsg;
+    $('pinInput').value = '';
+    $('pinGate').classList.add('open');
+    $('pinGate').setAttribute('aria-hidden', 'false');
+    setTimeout(() => $('pinInput').focus(), 100);
+  }
+
+  function hidePinGate() {
+    $('pinGate').classList.remove('open');
+    $('pinGate').setAttribute('aria-hidden', 'true');
+  }
+
+  async function unlockWithPin(pin, silent = false) {
+    const cleanPin = String(pin || '').trim();
+    if (!cleanPin) return false;
+    const btn = $('btnPinSubmit');
+    if (!silent) {
+      btn.disabled = true;
+      btn.textContent = '验证中...';
+      $('pinError').textContent = '';
+    }
+    try {
+      const ok = await verifyPinRemote(cleanPin);
+      if (ok) {
+        state.pin = cleanPin;
+        localStorage.setItem(STORAGE_KEY_PIN, cleanPin);
+        hidePinGate();
+        loadLocalCache();
+        render();
+        await pullFromCloud(false);
+        startAutoSync();
+        return true;
+      }
+      localStorage.removeItem(STORAGE_KEY_PIN);
+      showPinGate('口令不对，请重新输入');
+      return false;
+    } catch {
+      // 如果断网但本地曾验证过口令，允许离线浏览本地缓存
+      if (silent && localStorage.getItem(STORAGE_KEY_PIN) === cleanPin) {
+        state.pin = cleanPin;
+        hidePinGate();
+        loadLocalCache();
+        render();
+        setSyncStatus('err', '离线');
+        toast('当前离线，显示上次缓存数据');
+        startAutoSync();
+        return true;
+      }
+      showPinGate('网络异常，请检查网络后重试');
+      return false;
+    } finally {
+      if (!silent) {
+        btn.disabled = false;
+        btn.textContent = '进入云端库存';
+      }
+    }
+  }
+
+  /* ==================== 页面渲染与交互 ==================== */
+  function runUndo() {
+    const u = state.lastUndo;
+    if (!u) return;
+    const item = state.items.find((i) => i.id === u.id);
+    if (item) {
+      item[u.field] = u.oldVal;
+      saveLocalCache();
+      render();
+      cloudPatchItem(item.id, { [u.field]: u.oldVal });
+    }
+    state.lastUndo = null;
+    toast(`已撤销：${u.label} 恢复为 ${fmtNum(u.oldVal)}`);
+  }
+
   function renderNameChips() {
     const wrap = $('nameChips');
     const uniqueNames = Array.from(new Set(sortItemsByPinyin(state.items).map((i) => i.name).filter(Boolean)));
@@ -218,7 +466,6 @@
     return sortItemsByPinyin(matched);
   }
 
-  /** 渲染四列纯表格 */
   function render() {
     renderNameChips();
     const list = getFiltered();
@@ -287,7 +534,6 @@
     el.setAttribute('aria-hidden', 'true');
   }
 
-  /** 免心算加减数量弹窗逻辑 */
   function updateQtyModalUI() {
     const item = state.items.find((i) => i.id === state.editingQtyId);
     if (!item) return;
@@ -321,7 +567,6 @@
       submitBtn.textContent = '确认改成此数';
       quickGrid.style.display = 'none';
     }
-
     updateQtyPreview();
   }
 
@@ -369,7 +614,6 @@
     }, 80);
   }
 
-  /** 打开改单价弹窗 */
   function openPriceModal(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
@@ -384,7 +628,6 @@
     }, 80);
   }
 
-  /** 打开改重量弹窗 */
   function openWeightModal(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
@@ -399,7 +642,6 @@
     }, 80);
   }
 
-  /** 打开新增 / 编辑整行弹窗 */
   function openItemModal(id = null) {
     const item = id ? state.items.find((i) => i.id === id) : null;
     $('itemModalTitle').textContent = item ? '修改钢材记录' : '新增钢材';
@@ -495,13 +737,13 @@
   function importJson(file) {
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const data = JSON.parse(String(reader.result));
         const arr = Array.isArray(data) ? data : data.items;
         if (!Array.isArray(arr)) throw new Error();
-        if (!confirm(`共 ${arr.length} 条记录，确定恢复并覆盖当前数据吗？`)) return;
-        state.items = arr.map((i) => ({
+        if (!confirm(`共 ${arr.length} 条记录，确定覆盖云端并恢复吗？`)) return;
+        const nextItems = arr.map((i) => ({
           id: i.id || uid(),
           name: String(i.name || '').trim(),
           spec: String(i.spec || '').trim(),
@@ -509,10 +751,12 @@
           price: Number(i.price) || 0,
           qty: Number(i.qty) || 0
         }));
-        saveData();
+        state.items = nextItems;
+        saveLocalCache();
         render();
         closeModal('moreModal');
-        toast('已恢复备份');
+        const ok = await cloudReplaceAll(nextItems);
+        if (ok) toast(`已恢复 ${nextItems.length} 条并同步云端`);
       } catch {
         toast('备份文件格式不对');
       }
@@ -521,6 +765,25 @@
   }
 
   function bindEvents() {
+    // 口令表单提交
+    $('pinForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      unlockWithPin($('pinInput').value, false);
+    });
+
+    // 顶部云端同步灯点击立即刷新
+    $('syncBadge').addEventListener('click', async () => {
+      await pullFromCloud(false);
+      toast('已同步云端最新数据');
+    });
+
+    // 切回前台自动同步
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.pin && !hasAnyModalOpen()) {
+        pullFromCloud(true);
+      }
+    });
+
     // 搜索与纯数字键盘切换
     const searchInput = $('searchInput');
     searchInput.addEventListener('input', (e) => {
@@ -582,7 +845,7 @@
       });
     });
 
-    // 数量弹窗模式切换（减货 / 加货 / 改总数）
+    // 数量弹窗模式切换
     $('qtyModeBar').addEventListener('click', (e) => {
       const btn = e.target.closest('.mode-btn');
       if (!btn) return;
@@ -595,7 +858,6 @@
 
     $('qtyInput').addEventListener('input', updateQtyPreview);
 
-    // 快捷凑数按钮
     $('qtyQuickGrid').addEventListener('click', (e) => {
       const chip = e.target.closest('.q-chip');
       if (!chip) return;
@@ -609,7 +871,7 @@
       updateQtyPreview();
     });
 
-    // 数量弹窗提交（免心算 + 一键撤销）
+    // 数量弹窗提交（同步云端 + 一键撤销）
     $('qtyForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('qtyInput').value);
@@ -635,13 +897,14 @@
       }
 
       item.qty = nextQty;
-      saveData();
+      saveLocalCache();
       render();
       closeModal('qtyModal');
+      cloudPatchItem(item.id, { qty: nextQty });
       toast(msg, { id: item.id, field: 'qty', oldVal: oldQty, label: `${item.name}数量` });
     });
 
-    // 改单价提交（带撤销）
+    // 改单价提交
     $('priceForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('priceInput').value);
@@ -650,13 +913,14 @@
       if (!item) return;
       const oldPrice = Number(item.price) || 0;
       item.price = Number(val.toFixed(4));
-      saveData();
+      saveLocalCache();
       render();
       closeModal('priceModal');
+      cloudPatchItem(item.id, { price: item.price });
       toast(`单价已改为 ${fmtNum(item.price)}`, { id: item.id, field: 'price', oldVal: oldPrice, label: `${item.name}单价` });
     });
 
-    // 改重量提交（带撤销）
+    // 改重量提交
     $('weightForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('weightInput').value);
@@ -665,9 +929,10 @@
       if (!item) return;
       const oldWeight = Number(item.weight) || 0;
       item.weight = Number(val.toFixed(4));
-      saveData();
+      saveLocalCache();
       render();
       closeModal('weightModal');
+      cloudPatchItem(item.id, { weight: item.weight });
       toast(`重量已改为 ${fmtNum(item.weight)}`, { id: item.id, field: 'weight', oldVal: oldWeight, label: `${item.name}重量` });
     });
 
@@ -688,6 +953,7 @@
       if (!Number.isFinite(price) || price < 0) return toast('请填写正确单价');
       if (!Number.isFinite(qty) || qty < 0) return toast('请填写正确数量');
 
+      let savedItem = null;
       if (id) {
         const item = state.items.find((i) => i.id === id);
         if (item) {
@@ -696,37 +962,47 @@
           item.weight = Number(weight.toFixed(4));
           item.price = Number(price.toFixed(4));
           item.qty = Number(qty.toFixed(4));
+          savedItem = item;
         }
-        toast('已修改');
+        toast('已修改并同步云端');
       } else {
-        state.items.unshift({
+        savedItem = {
           id: uid(),
           name,
           spec,
           weight: Number(weight.toFixed(4)),
           price: Number(price.toFixed(4)),
           qty: Number(qty.toFixed(4))
-        });
-        toast('已新增');
+        };
+        state.items.unshift(savedItem);
+        toast('已新增并同步云端');
       }
-      saveData();
+
+      saveLocalCache();
       render();
       closeModal('itemModal');
+      if (savedItem) cloudUpsertItem(savedItem);
     });
 
     $('btnDelete').addEventListener('click', () => {
       const id = $('editId').value;
       const item = state.items.find((i) => i.id === id);
       if (!item) return;
-      if (!confirm(`确定删除「${item.name} ${item.spec}」吗？`)) return;
+      if (!confirm(`确定从云端删除「${item.name} ${item.spec}」吗？`)) return;
       state.items = state.items.filter((i) => i.id !== id);
-      saveData();
+      saveLocalCache();
       render();
       closeModal('itemModal');
+      cloudDeleteItem(id);
       toast('已删除');
     });
 
-    // 导出菜单按钮
+    // 导出与云端管理菜单
+    $('btnManualSync').addEventListener('click', async () => {
+      closeModal('moreModal');
+      await pullFromCloud(false);
+      toast('已从云端刷新最新数据');
+    });
     $('btnCopyText').addEventListener('click', copyText);
     $('btnExportCsv').addEventListener('click', exportCsv);
     $('btnExportJson').addEventListener('click', exportJson);
@@ -734,17 +1010,25 @@
       importJson(e.target.files[0]);
       e.target.value = '';
     });
-    $('btnClearAll').addEventListener('click', () => {
-      if (!confirm('确定清空全部钢材记录吗？')) return;
+    $('btnLogoutPin').addEventListener('click', () => {
+      closeModal('moreModal');
+      clearInterval(state.syncTimer);
+      state.pin = '';
+      localStorage.removeItem(STORAGE_KEY_PIN);
+      showPinGate('');
+    });
+    $('btnClearAll').addEventListener('click', async () => {
+      if (!confirm('警告：确定清空云端全部钢材记录吗？（建议先导出备份）')) return;
       state.items = [];
-      saveData();
+      saveLocalCache();
       render();
       closeModal('moreModal');
-      toast('已清空全部数据');
+      const ok = await cloudReplaceAll([]);
+      if (ok) toast('云端数据已清空');
     });
   }
 
-  /** 确保表头与最新 DOM 一致，旧缓存自动自愈刷新 */
+  /** 旧缓存自动自愈刷新 */
   function ensureFreshDom() {
     const thead = document.querySelector('.steel-table thead');
     if (thead) {
@@ -757,14 +1041,14 @@
         </tr>
       `;
     }
-    if ((!$('nameChips') || !$('qtyModeBar') || !$('btnToastUndo')) && !sessionStorage.getItem('steel_reloaded_v8')) {
-      sessionStorage.setItem('steel_reloaded_v8', '1');
+    if ((!$('pinGate') || !$('syncBadge')) && !sessionStorage.getItem('steel_reloaded_v9')) {
+      sessionStorage.setItem('steel_reloaded_v9', '1');
       if ('caches' in window) {
         caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
-          location.replace(`${location.pathname}?v=8`);
+          location.replace(`${location.pathname}?v=9`);
         });
       } else {
-        location.replace(`${location.pathname}?v=8`);
+        location.replace(`${location.pathname}?v=9`);
       }
       return false;
     }
@@ -773,9 +1057,15 @@
 
   function init() {
     if (!ensureFreshDom()) return;
-    loadData();
     bindEvents();
-    render();
+
+    const savedPin = localStorage.getItem(STORAGE_KEY_PIN);
+    if (savedPin) {
+      unlockWithPin(savedPin, true);
+    } else {
+      showPinGate('');
+    }
+
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
       let refreshing = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -783,7 +1073,7 @@
         refreshing = true;
         location.reload();
       });
-      navigator.serviceWorker.register('./sw.js?v=8').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=9').then((reg) => {
         reg.update().catch(() => {});
       }).catch(() => {});
     }
