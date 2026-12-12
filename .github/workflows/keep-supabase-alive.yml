@@ -1,0 +1,28 @@
+name: Keep Supabase Alive
+
+on:
+  schedule:
+    # 每 3 天北京时间 10:00（UTC 02:00）自动保活一次，防止免费版 7 天无访问休眠
+    - cron: '0 2 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase PostgreSQL (Read-Only Heartbeat)
+        run: |
+          STATUS=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+            -X POST "https://slynjahbxojivdjjutds.supabase.co/rest/v1/rpc/verify_warehouse_pin" \
+            -H "apikey: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNseW5qYWhieG9qaXZkamp1dGRzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMjgzNDIsImV4cCI6MjExMjYwNDM0Mn0.UkPmhMS5-VT9ruN_fQakVxfxRB7OveevWraILznpuiI" \
+            -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNseW5qYWhieG9qaXZkamp1dGRzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMjgzNDIsImV4cCI6MjExMjYwNDM0Mn0.UkPmhMS5-VT9ruN_fQakVxfxRB7OveevWraILznpuiI" \
+            -H "Content-Type: application/json" \
+            -d '{"input_pin":"keepalive-heartbeat"}')
+          echo "HTTP_STATUS=$STATUS"
+          cat /tmp/resp.txt
+          echo ""
+          if [ "$STATUS" != "200" ]; then
+            echo "Supabase heartbeat failed!"
+            exit 1
+          fi
+          echo "Supabase heartbeat succeeded!"
