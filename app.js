@@ -1,5 +1,5 @@
 /**
- * 钢材数量表 - 云端实时同步版 (v11)
+ * 钢材数量表 - 云端实时同步版 (v12 极简现代风)
  * 后端：Supabase PostgreSQL + RLS 口令保护（不含明文密码）
  * 特性：
  * - 单支重量(kg) + 每吨单价(元/吨) 精准换算总重(吨)、单支参考价、总货值
@@ -140,6 +140,11 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  /** 仅用于前端展示：将粗紫色 Emoji 乘号柔和渲染为纤细 ×（绝不修改原始数据） */
+  function fmtSpecView(spec) {
+    return String(spec ?? '').replace(/[\u2716\uFE0F]+/g, '×');
   }
 
   /** 智能规格归一化：空格、乘号、星号、井号等一律等价，支持多数字分词搜 */
@@ -824,7 +829,7 @@
 
     const parts = [
       `<button type="button" class="name-chip ${state.selectedName === '全部' ? 'active' : ''}" data-name="全部">全部</button>`,
-      `<button type="button" class="name-chip chip-low ${state.selectedName === CHIP_LOW_STOCK ? 'active' : ''}" data-name="${CHIP_LOW_STOCK}">⚠️缺/少货(${lowCount})</button>`
+      `<button type="button" class="name-chip chip-low ${state.selectedName === CHIP_LOW_STOCK ? 'active' : ''}" data-name="${CHIP_LOW_STOCK}"><span class="low-dot"></span>缺/少货 ${lowCount}</button>`
     ];
     for (const name of uniqueNames) {
       parts.push(
@@ -890,22 +895,24 @@
     empty.style.display = 'none';
     tbody.innerHTML = list
       .map((item) => {
-        const weightStr = fmtNum(item.weight);
-        const priceStr = fmtNum(item.price);
-        const qtyStr = fmtNum(item.qty);
+        const weightNum = Number(item.weight) || 0;
+        const priceNum = Number(item.price) || 0;
         const qtyNum = Number(item.qty) || 0;
+        const weightStr = fmtNum(weightNum);
+        const priceStr = fmtNum(priceNum);
+        const qtyStr = fmtNum(qtyNum);
         const qtyStateClass = qtyNum <= 0 ? 'is-zero' : qtyNum <= LOW_STOCK_LIMIT ? 'is-low' : '';
         return `
           <tr data-id="${esc(item.id)}">
             <td class="cell-info" data-act="edit" data-id="${esc(item.id)}">
               <div class="info-name">${esc(item.name)}</div>
-              <div class="info-spec">${esc(item.spec)}</div>
+              <div class="info-spec">${esc(fmtSpecView(item.spec))}</div>
             </td>
             <td class="cell-num-td">
-              <button type="button" class="num-pill weight-pill ${lenClass(weightStr)}" data-act="weight" data-id="${esc(item.id)}">${weightStr}</button>
+              <button type="button" class="num-pill weight-pill ${weightNum <= 0 ? 'is-empty' : ''} ${lenClass(weightStr)}" data-act="weight" data-id="${esc(item.id)}">${weightStr}</button>
             </td>
             <td class="cell-num-td">
-              <button type="button" class="num-pill price-pill ${lenClass(priceStr)}" data-act="price" data-id="${esc(item.id)}">${priceStr}</button>
+              <button type="button" class="num-pill price-pill ${priceNum <= 0 ? 'is-empty' : ''} ${lenClass(priceStr)}" data-act="price" data-id="${esc(item.id)}">${priceStr}</button>
             </td>
             <td class="cell-num-td">
               <button type="button" class="num-pill qty-pill ${qtyStateClass} ${lenClass(qtyStr)}" data-act="qty" data-id="${esc(item.id)}">${qtyStr}</button>
@@ -1030,7 +1037,7 @@
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
     state.editingQtyId = id;
-    $('qtyModalTitle').textContent = `${item.name}（${item.spec}）`;
+    $('qtyModalTitle').textContent = `${item.name}（${fmtSpecView(item.spec)}）`;
     $('qtyInput').value = state.qtyMode === 'set' ? fmtNum(item.qty) : '';
     updateQtyModalUI();
     openModal('qtyModal');
@@ -1062,7 +1069,7 @@
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
     state.editingPriceId = id;
-    $('priceModalTitle').textContent = `改吨价：${item.name}（${item.spec}）`;
+    $('priceModalTitle').textContent = `改吨价：${item.name}（${fmtSpecView(item.spec)}）`;
     $('priceCurrentText').textContent = fmtNum(item.price);
     $('priceInput').value = item.price ? fmtNum(item.price) : '';
     updatePricePreview();
@@ -1093,7 +1100,7 @@
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
     state.editingWeightId = id;
-    $('weightModalTitle').textContent = `改单重：${item.name}（${item.spec}）`;
+    $('weightModalTitle').textContent = `改单重：${item.name}（${fmtSpecView(item.spec)}）`;
     $('weightCurrentText').textContent = fmtNum(item.weight);
     $('weightInput').value = item.weight ? fmtNum(item.weight) : '';
     updateWeightPreview();
@@ -1329,7 +1336,7 @@
         return `
           <div class="log-item">
             <div class="log-top">
-              <div class="log-name">${esc(lg.name)} ${esc(lg.spec)}</div>
+              <div class="log-name">${esc(lg.name)} ${esc(fmtSpecView(lg.spec))}</div>
               <span class="log-badge ${cls}">${esc(badgeText)}</span>
             </div>
             <div class="log-mid">
@@ -1423,7 +1430,7 @@
         (it) => `
           <div class="bill-res-item" data-pick-id="${esc(it.id)}">
             <div class="bill-res-info">
-              <div class="bill-res-name">${esc(it.name)} ${esc(it.spec)}</div>
+              <div class="bill-res-name">${esc(it.name)} ${esc(fmtSpecView(it.spec))}</div>
               <div class="bill-res-sub">单重:${fmtNum(it.weight)}kg · 吨价:${fmtNum(it.price)}元 · 库存:${fmtNum(it.qty)}支</div>
             </div>
             <span class="bill-res-add">＋加入</span>
@@ -1444,7 +1451,7 @@
       state.billItems.push({
         bid: uid('b'),
         stockId: item.id,
-        name: `${item.name} ${item.spec}`,
+        name: `${item.name} ${fmtSpecView(item.spec)}`,
         byTon: false,
         qty: 1,
         weight: Number(item.weight) || 0,
@@ -1978,12 +1985,12 @@
     const item = state.theoryTargetId ? state.items.find((i) => i.id === state.theoryTargetId) : null;
     if (item) {
       bar.style.display = 'flex';
-      $('theoryTargetText').textContent = `关联库存：${item.name}（${item.spec}）`;
-      applyBtn.textContent = `✅ 填入「${item.name}」单重`;
+      $('theoryTargetText').textContent = `关联库存：${item.name}（${fmtSpecView(item.spec)}）`;
+      applyBtn.textContent = `填入「${item.name}」单重`;
       $('theoryPickWrap').style.display = 'none';
     } else {
       bar.style.display = 'none';
-      applyBtn.textContent = '✅ 选一行填入单重';
+      applyBtn.textContent = '选一行填入单重';
     }
   }
 
@@ -2147,7 +2154,7 @@
             (it) => `
               <div class="bill-res-item" data-th-pick="${esc(it.id)}">
                 <div class="bill-res-info">
-                  <div class="bill-res-name">${esc(it.name)} ${esc(it.spec)}</div>
+                  <div class="bill-res-name">${esc(it.name)} ${esc(fmtSpecView(it.spec))}</div>
                   <div class="bill-res-sub">当前单重:${fmtNum(it.weight)}kg · 库存:${fmtNum(it.qty)}支</div>
                 </div>
                 <span class="bill-res-add">填入</span>
@@ -2890,18 +2897,18 @@
     }
     if (
       (!$('pinGate') || !$('syncBadge') || !$('calcModal') || !$('logModal') || !$('batchPriceModal')) &&
-      !sessionStorage.getItem('steel_reloaded_v11')
+      !sessionStorage.getItem('steel_reloaded_v12')
     ) {
-      sessionStorage.setItem('steel_reloaded_v11', '1');
+      sessionStorage.setItem('steel_reloaded_v12', '1');
       if ('caches' in window) {
         caches
           .keys()
           .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
           .finally(() => {
-            location.replace(`${location.pathname}?v=11`);
+            location.replace(`${location.pathname}?v=12`);
           });
       } else {
-        location.replace(`${location.pathname}?v=11`);
+        location.replace(`${location.pathname}?v=12`);
       }
       return false;
     }
@@ -2930,7 +2937,7 @@
         location.reload();
       });
       navigator.serviceWorker
-        .register('./sw.js?v=11')
+        .register('./sw.js?v=12')
         .then((reg) => {
           reg.update().catch(() => {});
         })

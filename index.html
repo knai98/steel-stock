@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#1e293b" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="钢材数量表" />
   <title>钢材数量表 · 云端版</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <!-- 口令验证门禁（首次打开需输入仓库口令，输对后本机永久记住） -->
@@ -173,7 +173,7 @@
         </div>
         <div class="meta-hint" id="weightCalcPreview"></div>
         <input type="number" step="any" min="0" inputmode="decimal" id="weightInput" class="huge-input" required placeholder="输入单支重量（kg）" />
-        <button type="button" class="sub-link-btn" id="btnWeightToTheory">📐 不知道单重？点此用国标公式速算并填入 →</button>
+        <button type="button" class="sub-link-btn" id="btnWeightToTheory">不知道单重？用国标公式速算并填入 →</button>
         <button type="submit" class="btn-save">确定修改单重</button>
       </form>
     </div>
@@ -304,7 +304,7 @@
 
       <div class="sheet-actions">
         <button type="button" class="btn-secondary" id="btnRefreshLogs">刷新</button>
-        <button type="button" class="btn-save flex-1" id="btnCopyLogs">📋 复制当前流水发微信</button>
+        <button type="button" class="btn-save flex-1" id="btnCopyLogs">复制当前流水发微信</button>
       </div>
     </div>
   </div>
@@ -359,8 +359,8 @@
 
         <div class="sheet-actions bill-actions">
           <button type="button" class="btn-del-sm" id="btnBillClear">清空</button>
-          <button type="button" class="btn-secondary flex-1" id="btnBillCopy">📋 复制报价单</button>
-          <button type="button" class="btn-save flex-1" id="btnBillDeduct">✅ 一键扣库存</button>
+          <button type="button" class="btn-secondary flex-1" id="btnBillCopy">复制报价单</button>
+          <button type="button" class="btn-save flex-1" id="btnBillDeduct">一键扣库存</button>
         </div>
       </div>
 
@@ -479,8 +479,8 @@
         </div>
 
         <div class="sheet-actions">
-          <button type="button" class="btn-secondary flex-1" id="btnTheoryToBill">🧾 加入开单算账</button>
-          <button type="button" class="btn-save flex-1" id="btnTheoryApply">✅ 填入库存单重</button>
+          <button type="button" class="btn-secondary flex-1" id="btnTheoryToBill">加入开单算账</button>
+          <button type="button" class="btn-save flex-1" id="btnTheoryApply">填入库存单重</button>
         </div>
       </div>
     </div>
@@ -494,17 +494,17 @@
         <button type="button" class="close-x" data-close="moreModal">✕</button>
       </div>
       <div class="menu-list">
-        <button type="button" class="menu-btn menu-highlight" id="btnOpenBatchPrice">💰 按品名批量改吨价（涨跌一键改）</button>
-        <button type="button" class="menu-btn" id="btnManualSync">☁️ 立即从云端刷新 / 补传数据</button>
-        <button type="button" class="menu-btn" id="btnCopyText">📋 复制纯文本清单（发微信）</button>
-        <button type="button" class="menu-btn" id="btnExportCsv">📊 导出 Excel 表格 (CSV)</button>
-        <button type="button" class="menu-btn" id="btnExportJson">💾 导出备份文件 (JSON)</button>
+        <button type="button" class="menu-btn menu-highlight" id="btnOpenBatchPrice">按品名批量改吨价</button>
+        <button type="button" class="menu-btn" id="btnManualSync">立即从云端刷新 / 补传数据</button>
+        <button type="button" class="menu-btn" id="btnCopyText">复制纯文本清单（发微信）</button>
+        <button type="button" class="menu-btn" id="btnExportCsv">导出 Excel 表格 (CSV)</button>
+        <button type="button" class="menu-btn" id="btnExportJson">导出备份文件 (JSON)</button>
         <label class="menu-btn file-btn">
-          📥 从备份文件恢复并同步云端
+          从备份文件恢复并同步云端
           <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
         </label>
-        <button type="button" class="menu-btn" id="btnLogoutPin">🔒 锁定 / 重新输入口令</button>
-        <button type="button" class="menu-btn menu-danger" id="btnClearAll">🗑️ 清空云端全部数据</button>
+        <button type="button" class="menu-btn" id="btnLogoutPin">锁定 / 重新输入口令</button>
+        <button type="button" class="menu-btn menu-danger" id="btnClearAll">清空云端全部数据</button>
       </div>
     </div>
   </div>
@@ -515,6 +515,6 @@
     <button type="button" class="toast-undo" id="btnToastUndo" style="display:none;">撤销</button>
   </div>
 
-  <script src="./app.js?v=11"></script>
+  <script src="./app.js?v=12"></script>
 </body>
 </html>
