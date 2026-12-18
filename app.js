@@ -1,7 +1,11 @@
 /**
- * 钢材数量表 - 云端实时同步版 (v9)
+ * 钢材数量表 - 云端实时同步版 (v11)
  * 后端：Supabase PostgreSQL + RLS 口令保护（不含明文密码）
- * 特性：多台手机实时同步、本地离线缓存兜底、中文品名一键筛选、纯数字搜规格、免心算加减、一键撤销
+ * 特性：
+ * - 单支重量(kg) + 每吨单价(元/吨) 精准换算总重(吨)、单支参考价、总货值
+ * - 顶栏「算账」三合一工具箱（开单算账+一键扣库存 / 普通大按键计算器 / 国标理重速算）
+ * - 出入库流水记录、按品名批量调吨价、缺货/少货一键筛选、空格/乘号智能搜规格
+ * - 铁皮仓库断网暂存队列 + 云端原子加减防并发覆盖 + 安卓 APK 原生桥接
  */
 (() => {
   'use strict';
@@ -12,10 +16,37 @@
 
   const STORAGE_KEY_ITEMS = 'steel_stock_pwa_items_v1';
   const STORAGE_KEY_PIN = 'steel_stock_warehouse_pin_v1';
+  const STORAGE_KEY_PENDING = 'steel_stock_pending_ops_v1';
+  const STORAGE_KEY_LOGS = 'steel_stock_logs_cache_v1';
+  const STORAGE_KEY_BILL = 'steel_stock_bill_draft_v1';
+
+  const LOW_STOCK_LIMIT = 5;
+  const CHIP_LOW_STOCK = '__LOW__';
+
+  /** 国标常用槽钢 / 工字钢每米理论重量表 (kg/m) */
+  const SECTION_STEEL_TABLE = [
+    { key: 'c5', label: '槽钢 5# (50×37×4.5)', kgPerM: 5.438 },
+    { key: 'c6.3', label: '槽钢 6.3# (63×40×4.8)', kgPerM: 6.634 },
+    { key: 'c8', label: '槽钢 8# (80×43×5)', kgPerM: 8.045 },
+    { key: 'c10', label: '槽钢 10# (100×48×5.3)', kgPerM: 10.007 },
+    { key: 'c12', label: '槽钢 12# (120×53×5.5)', kgPerM: 12.059 },
+    { key: 'c14a', label: '槽钢 14a# (140×58×6)', kgPerM: 14.535 },
+    { key: 'c16a', label: '槽钢 16a# (160×63×6.5)', kgPerM: 17.24 },
+    { key: 'c18a', label: '槽钢 18a# (180×68×7)', kgPerM: 20.174 },
+    { key: 'c20a', label: '槽钢 20a# (200×73×7)', kgPerM: 22.637 },
+    { key: 'i10', label: '工字钢 10# (100×68×4.5)', kgPerM: 11.261 },
+    { key: 'i12', label: '工字钢 12# (120×74×5)', kgPerM: 13.987 },
+    { key: 'i14', label: '工字钢 14# (140×80×5.5)', kgPerM: 16.89 },
+    { key: 'i16', label: '工字钢 16# (160×88×6)', kgPerM: 20.513 },
+    { key: 'i18', label: '工字钢 18# (180×94×6.5)', kgPerM: 24.143 },
+    { key: 'i20a', label: '工字钢 20a# (200×100×7)', kgPerM: 27.929 }
+  ];
 
   const state = {
     pin: '',
     items: [],
+    logs: [],
+    pendingOps: [],
     search: '',
     selectedName: '全部',
     numKeyboardMode: false,
@@ -23,27 +54,77 @@
     qtyMode: 'sub', // sub | add | set
     editingPriceId: null,
     editingWeightId: null,
+    batchMode: 'add', // add | sub | set
+    logRange: 'today', // today | 7d | all
+    logType: 'all', // all | out | in
+    calcTab: 'bill', // bill | std | theory
+    billItems: [],
+    billFreight: '',
+    billDiscount: '',
+    stdExpr: '',
+    stdJustEvaluated: false,
+    theoryType: 'square',
+    theoryTargetId: null,
+    theoryLastKg: 0,
+    theoryLastLabel: '',
     lastUndo: null,
     syncTimer: null,
-    isPulling: false
+    isPulling: false,
+    isFlushing: false
   };
 
   const $ = (id) => document.getElementById(id);
 
-  function uid() {
-    return 's_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  function uid(prefix = 's') {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   }
 
-  function fmtNum(n) {
+  function roundNum(n, digits = 4) {
+    const num = Number(n);
+    if (!Number.isFinite(num)) return 0;
+    const f = Math.pow(10, digits);
+    return Math.round((num + Number.EPSILON) * f) / f;
+  }
+
+  function fmtNum(n, digits = 2) {
     const num = Number(n);
     if (!Number.isFinite(num)) return '0';
-    return Number(num.toFixed(2)).toString();
+    return Number(num.toFixed(digits)).toString();
+  }
+
+  function fmtTons(t) {
+    const num = Number(t);
+    if (!Number.isFinite(num) || num <= 0) return '0';
+    const digits = num >= 100 ? 2 : 3;
+    return Number(num.toFixed(digits)).toString();
   }
 
   function fmtMoney(n) {
     const num = Number(n);
     if (!Number.isFinite(num)) return '0';
     return num.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  }
+
+  /** 核心钢材换算纯函数（单重为 kg/支，单价为 元/吨） */
+  function calcUnitPrice(weightKg, tonPrice) {
+    const w = Number(weightKg) || 0;
+    const p = Number(tonPrice) || 0;
+    if (w <= 0 || p <= 0) return 0;
+    return (w / 1000) * p;
+  }
+
+  function calcTotalTons(weightKg, qty) {
+    const w = Number(weightKg) || 0;
+    const q = Number(qty) || 0;
+    if (w <= 0 || q <= 0) return 0;
+    return (w * q) / 1000;
+  }
+
+  function calcLineAmount(weightKg, tonPrice, qty) {
+    const tons = calcTotalTons(weightKg, qty);
+    const p = Number(tonPrice) || 0;
+    if (tons <= 0 || p <= 0) return 0;
+    return tons * p;
   }
 
   function lenClass(str) {
@@ -61,12 +142,39 @@
       .replace(/"/g, '&quot;');
   }
 
+  /** 智能规格归一化：空格、乘号、星号、井号等一律等价，支持多数字分词搜 */
+  function normalizeSearchStr(str) {
+    return String(str || '')
+      .toLowerCase()
+      .replace(/[\u2716\uFE0F×*xX#=\/—\-（）()，,、]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function matchItemSearch(item, rawKw) {
+    const kw = String(rawKw || '').trim().toLowerCase();
+    if (!kw) return true;
+    const rawHay = `${item.name || ''} ${item.spec || ''}`.toLowerCase();
+    if (rawHay.includes(kw)) return true;
+    const normHay = normalizeSearchStr(rawHay);
+    const tokens = normalizeSearchStr(kw).split(' ').filter(Boolean);
+    if (tokens.length === 0) return true;
+    return tokens.every((tk) => normHay.includes(tk) || rawHay.includes(tk));
+  }
+
   /** 更新顶部云端状态灯 */
   function setSyncStatus(status, text) {
     const badge = $('syncBadge');
     const txt = $('syncText');
+    if (!badge || !txt) return;
     badge.className = `sync-badge ${status}`;
     txt.textContent = text;
+  }
+
+  function refreshPendingBadge() {
+    if (state.pendingOps.length > 0) {
+      setSyncStatus('pending', `待同步(${state.pendingOps.length})`);
+    }
   }
 
   /** 带可选「撤销」按钮的轻提示 */
@@ -83,7 +191,7 @@
     toastTimer = setTimeout(() => {
       el.classList.remove('show');
       state.lastUndo = null;
-    }, undoInfo ? 4500 : 2000);
+    }, undoInfo ? 4800 : 2200);
   }
 
   /** 钢材常见首字与多音字拼音首字母精准表 */
@@ -159,45 +267,7 @@
     });
   }
 
-  /* ==================== Supabase REST 云端通信层 ==================== */
-  function sbHeaders(extra = {}) {
-    return {
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      'Content-Type': 'application/json',
-      'x-warehouse-pin': state.pin || '',
-      ...extra
-    };
-  }
-
-  async function sbFetch(path, options = {}) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-      ...options,
-      headers: sbHeaders(options.headers || {})
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${errText}`);
-    }
-    const text = await res.text();
-    return text ? JSON.parse(text) : null;
-  }
-
-  async function verifyPinRemote(pin) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/verify_warehouse_pin`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ input_pin: pin })
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const ok = await res.json();
-    return ok === true;
-  }
-
+  /* ==================== 本地缓存与离线待同步队列 ==================== */
   function saveLocalCache() {
     try {
       localStorage.setItem(STORAGE_KEY_ITEMS, JSON.stringify(state.items));
@@ -222,12 +292,289 @@
     } catch {}
   }
 
-  /** 从云端拉取最新库存 */
+  function saveLogsCache() {
+    try {
+      localStorage.setItem(STORAGE_KEY_LOGS, JSON.stringify(state.logs.slice(0, 200)));
+    } catch {}
+  }
+
+  function loadLogsCache() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_LOGS);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) state.logs = arr;
+    } catch {}
+  }
+
+  function savePendingOps() {
+    try {
+      localStorage.setItem(STORAGE_KEY_PENDING, JSON.stringify(state.pendingOps));
+    } catch {}
+    refreshPendingBadge();
+  }
+
+  function loadPendingOps() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_PENDING);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) state.pendingOps = arr;
+    } catch {}
+  }
+
+  function enqueuePendingOp(op) {
+    state.pendingOps.push({ ...op, queuedAt: Date.now() });
+    savePendingOps();
+  }
+
+  function saveBillDraft() {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_BILL,
+        JSON.stringify({
+          items: state.billItems,
+          freight: state.billFreight,
+          discount: state.billDiscount
+        })
+      );
+    } catch {}
+  }
+
+  function loadBillDraft() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_BILL);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (d && Array.isArray(d.items)) {
+        state.billItems = d.items;
+        state.billFreight = d.freight ?? '';
+        state.billDiscount = d.discount ?? '';
+      }
+    } catch {}
+  }
+
+  /* ==================== Supabase REST 云端通信层 ==================== */
+  function sbHeaders(extra = {}) {
+    return {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+      'x-warehouse-pin': state.pin || '',
+      ...extra
+    };
+  }
+
+  async function sbFetch(path, options = {}) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+      ...options,
+      headers: sbHeaders(options.headers || {})
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(`HTTP ${res.status}: ${errText}`);
+      err.status = res.status;
+      throw err;
+    }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  async function verifyPinRemote(pin) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/verify_warehouse_pin`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ input_pin: pin })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ok = await res.json();
+    return ok === true;
+  }
+
+  /** 执行单条同步操作（供实时提交和离线队列补传共用） */
+  async function execCloudOp(op) {
+    const now = new Date().toISOString();
+    if (op.type === 'adjust_qty') {
+      try {
+        const res = await sbFetch('rpc/adjust_steel_qty', {
+          method: 'POST',
+          body: JSON.stringify({ p_id: op.id, p_delta: Number(op.delta) || 0 })
+        });
+        if (typeof res === 'number' && Number.isFinite(res)) {
+          const item = state.items.find((i) => i.id === op.id);
+          if (item) {
+            item.qty = res;
+            saveLocalCache();
+          }
+        }
+        return true;
+      } catch (err) {
+        // 若云端函数不可用（404），兼容回退 PATCH 最终值
+        if (err && err.status === 404 && Number.isFinite(Number(op.fallbackQty))) {
+          await sbFetch(`steel_items?id=eq.${encodeURIComponent(op.id)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ qty: Number(op.fallbackQty), updated_at: now })
+          });
+          return true;
+        }
+        throw err;
+      }
+    }
+
+    if (op.type === 'patch') {
+      await sbFetch(`steel_items?id=eq.${encodeURIComponent(op.id)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ ...op.patch, updated_at: now })
+      });
+      return true;
+    }
+
+    if (op.type === 'upsert') {
+      const it = op.item;
+      await sbFetch('steel_items', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          id: it.id,
+          name: it.name,
+          spec: it.spec,
+          weight: Number(it.weight) || 0,
+          price: Number(it.price) || 0,
+          qty: Number(it.qty) || 0,
+          updated_at: now
+        })
+      });
+      return true;
+    }
+
+    if (op.type === 'batch_upsert') {
+      const payload = (op.items || []).map((it) => ({
+        id: it.id,
+        name: it.name,
+        spec: it.spec,
+        weight: Number(it.weight) || 0,
+        price: Number(it.price) || 0,
+        qty: Number(it.qty) || 0,
+        updated_at: now
+      }));
+      if (payload.length > 0) {
+        await sbFetch('steel_items', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify(payload)
+        });
+      }
+      return true;
+    }
+
+    if (op.type === 'delete') {
+      await sbFetch(`steel_items?id=eq.${encodeURIComponent(op.id)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' }
+      });
+      return true;
+    }
+
+    if (op.type === 'insert_log') {
+      await sbFetch('stock_logs', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(op.log)
+      });
+      return true;
+    }
+
+    return true;
+  }
+
+  /** 顺序补传断网期间暂存的操作队列 */
+  async function flushPendingOps(silent = true) {
+    if (!state.pin || state.isFlushing || state.pendingOps.length === 0) return true;
+    state.isFlushing = true;
+    setSyncStatus('syncing', `补传(${state.pendingOps.length})`);
+    try {
+      while (state.pendingOps.length > 0) {
+        const nextOp = state.pendingOps[0];
+        await execCloudOp(nextOp);
+        state.pendingOps.shift();
+        savePendingOps();
+      }
+      setSyncStatus('ok', '已同步');
+      if (!silent) toast('断网暂存的改动已全部同步云端');
+      return true;
+    } catch (err) {
+      console.error('补传待同步队列失败:', err);
+      refreshPendingBadge();
+      return false;
+    } finally {
+      state.isFlushing = false;
+    }
+  }
+
+  /** 安全提交一项云端操作：联网秒传，断网自动入队列绝不丢账 */
+  async function dispatchCloudOp(op, silentError = false) {
+    if (!state.pin) return false;
+    // 如果前面还有待补传操作，先追加保证严格时序，再立即尝试整队补传
+    if (state.pendingOps.length > 0) {
+      enqueuePendingOp(op);
+      const ok = await flushPendingOps(true);
+      if (!ok && !silentError) toast('网络不佳，已暂存本机，联网自动同步');
+      return ok;
+    }
+    setSyncStatus('syncing', '保存中');
+    try {
+      await execCloudOp(op);
+      setSyncStatus('ok', '已同步');
+      return true;
+    } catch (err) {
+      console.error('云端提交失败，转入离线队列:', err);
+      enqueuePendingOp(op);
+      if (!silentError) toast('网络波动，已暂存本机，恢复网络自动补传');
+      return false;
+    }
+  }
+
+  /** 记一笔出入库操作流水（本地立显 + 云端同步） */
+  function recordStockLog({ item, action, delta, beforeQty, afterQty, note = '' }) {
+    const log = {
+      id: uid('lg'),
+      item_id: item.id || '',
+      name: item.name || '',
+      spec: item.spec || '',
+      action,
+      delta: roundNum(delta, 4),
+      before_qty: roundNum(beforeQty, 4),
+      after_qty: roundNum(afterQty, 4),
+      weight: roundNum(item.weight || 0, 4),
+      price: roundNum(item.price || 0, 4),
+      note: String(note || ''),
+      created_at: new Date().toISOString()
+    };
+    state.logs.unshift(log);
+    if (state.logs.length > 200) state.logs = state.logs.slice(0, 200);
+    saveLogsCache();
+    dispatchCloudOp({ type: 'insert_log', log }, true);
+  }
+
+  /** 从云端拉取最新库存（若存在未同步队列，优先补传，绝不覆盖本地未传改动） */
   async function pullFromCloud(silent = false) {
     if (!state.pin || state.isPulling) return;
     state.isPulling = true;
-    if (!silent) setSyncStatus('syncing', '同步中');
     try {
+      if (state.pendingOps.length > 0) {
+        const flushed = await flushPendingOps(silent);
+        if (!flushed) {
+          if (!silent) toast(`尚有 ${state.pendingOps.length} 笔改动待联网补传`);
+          return;
+        }
+      }
+      if (!silent) setSyncStatus('syncing', '同步中');
       const rows = await sbFetch('steel_items?select=id,name,spec,weight,price,qty&order=name.asc', {
         method: 'GET',
         cache: 'no-store'
@@ -247,74 +594,60 @@
       }
     } catch (err) {
       console.error('拉取云端失败:', err);
-      setSyncStatus('err', '离线');
+      if (state.pendingOps.length > 0) {
+        refreshPendingBadge();
+      } else {
+        setSyncStatus('err', '离线');
+      }
       if (!silent) toast('网络不佳，当前显示本地缓存');
     } finally {
       state.isPulling = false;
     }
   }
 
-  /** 单条写入云端（新增或全字段更新） */
-  async function cloudUpsertItem(item) {
-    setSyncStatus('syncing', '保存中');
+  /** 从云端拉取最近 200 条出入库流水 */
+  async function pullLogsFromCloud(silent = true) {
+    if (!state.pin) return;
     try {
-      await sbFetch('steel_items', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify({
-          id: item.id,
-          name: item.name,
-          spec: item.spec,
-          weight: Number(item.weight) || 0,
-          price: Number(item.price) || 0,
-          qty: Number(item.qty) || 0,
-          updated_at: new Date().toISOString()
-        })
-      });
-      setSyncStatus('ok', '已同步');
-      return true;
+      const rows = await sbFetch(
+        'stock_logs?select=id,item_id,name,spec,action,delta,before_qty,after_qty,weight,price,note,created_at&order=created_at.desc&limit=200',
+        { method: 'GET', cache: 'no-store' }
+      );
+      if (Array.isArray(rows)) {
+        // 合并尚未上传的本地待传流水
+        const pendingLogIds = new Set(
+          state.pendingOps.filter((o) => o.type === 'insert_log').map((o) => o.log.id)
+        );
+        const pendingLogs = state.logs.filter((l) => pendingLogIds.has(l.id));
+        const seen = new Set(pendingLogs.map((l) => l.id));
+        const merged = [...pendingLogs];
+        for (const r of rows) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push({
+              id: String(r.id),
+              item_id: String(r.item_id || ''),
+              name: String(r.name || ''),
+              spec: String(r.spec || ''),
+              action: String(r.action || 'set'),
+              delta: Number(r.delta) || 0,
+              before_qty: Number(r.before_qty) || 0,
+              after_qty: Number(r.after_qty) || 0,
+              weight: Number(r.weight) || 0,
+              price: Number(r.price) || 0,
+              note: String(r.note || ''),
+              created_at: r.created_at || new Date().toISOString()
+            });
+          }
+        }
+        merged.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        state.logs = merged.slice(0, 200);
+        saveLogsCache();
+        renderLogsModal();
+      }
     } catch (err) {
-      console.error('云端保存失败:', err);
-      setSyncStatus('err', '未同步');
-      toast('云端保存失败，请检查网络后重试');
-      return false;
-    }
-  }
-
-  /** 单条局部更新（只改单个字段，避免多手机同时改不同字段冲突） */
-  async function cloudPatchItem(id, patch) {
-    setSyncStatus('syncing', '保存中');
-    try {
-      await sbFetch(`steel_items?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
-      });
-      setSyncStatus('ok', '已同步');
-      return true;
-    } catch (err) {
-      console.error('云端更新失败:', err);
-      setSyncStatus('err', '未同步');
-      toast('云端同步失败，请检查网络');
-      return false;
-    }
-  }
-
-  /** 单条删除 */
-  async function cloudDeleteItem(id) {
-    setSyncStatus('syncing', '删除中');
-    try {
-      await sbFetch(`steel_items?id=eq.${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { Prefer: 'return=minimal' }
-      });
-      setSyncStatus('ok', '已同步');
-      return true;
-    } catch (err) {
-      console.error('云端删除失败:', err);
-      setSyncStatus('err', '未同步');
-      toast('云端删除失败，请检查网络');
-      return false;
+      console.error('拉取流水失败:', err);
+      if (!silent) toast('流水刷新失败，显示本地记录');
     }
   }
 
@@ -343,6 +676,8 @@
           body: JSON.stringify(payload)
         });
       }
+      state.pendingOps = state.pendingOps.filter((o) => o.type === 'insert_log');
+      savePendingOps();
       setSyncStatus('ok', '已同步');
       return true;
     } catch (err) {
@@ -396,8 +731,11 @@
         localStorage.setItem(STORAGE_KEY_PIN, cleanPin);
         hidePinGate();
         loadLocalCache();
+        loadLogsCache();
+        loadPendingOps();
         render();
         await pullFromCloud(false);
+        pullLogsFromCloud(true);
         startAutoSync();
         return true;
       }
@@ -405,13 +743,15 @@
       showPinGate('口令不对，请重新输入');
       return false;
     } catch {
-      // 如果断网但本地曾验证过口令，允许离线浏览本地缓存
       if (silent && localStorage.getItem(STORAGE_KEY_PIN) === cleanPin) {
         state.pin = cleanPin;
         hidePinGate();
         loadLocalCache();
+        loadLogsCache();
+        loadPendingOps();
         render();
-        setSyncStatus('err', '离线');
+        if (state.pendingOps.length > 0) refreshPendingBadge();
+        else setSyncStatus('err', '离线');
         toast('当前离线，显示上次缓存数据');
         startAutoSync();
         return true;
@@ -426,16 +766,44 @@
     }
   }
 
-  /* ==================== 页面渲染与交互 ==================== */
+  /* ==================== 主页面渲染与筛选 ==================== */
   function runUndo() {
     const u = state.lastUndo;
     if (!u) return;
     const item = state.items.find((i) => i.id === u.id);
     if (item) {
+      const curVal = Number(item[u.field]) || 0;
       item[u.field] = u.oldVal;
       saveLocalCache();
       render();
-      cloudPatchItem(item.id, { [u.field]: u.oldVal });
+      if (u.field === 'qty' && Number.isFinite(Number(u.undoDelta)) && u.undoDelta !== 0) {
+        dispatchCloudOp({
+          type: 'adjust_qty',
+          id: item.id,
+          delta: u.undoDelta,
+          fallbackQty: u.oldVal
+        });
+        recordStockLog({
+          item,
+          action: 'undo',
+          delta: roundNum(u.oldVal - curVal, 4),
+          beforeQty: curVal,
+          afterQty: u.oldVal,
+          note: '撤销上笔操作'
+        });
+      } else {
+        dispatchCloudOp({ type: 'patch', id: item.id, patch: { [u.field]: u.oldVal } });
+        if (u.field === 'qty') {
+          recordStockLog({
+            item,
+            action: 'undo',
+            delta: roundNum(u.oldVal - curVal, 4),
+            beforeQty: curVal,
+            afterQty: u.oldVal,
+            note: '撤销上笔操作'
+          });
+        }
+      }
     }
     state.lastUndo = null;
     toast(`已撤销：${u.label} 恢复为 ${fmtNum(u.oldVal)}`);
@@ -444,25 +812,49 @@
   function renderNameChips() {
     const wrap = $('nameChips');
     const uniqueNames = Array.from(new Set(sortItemsByPinyin(state.items).map((i) => i.name).filter(Boolean)));
-    if (state.selectedName !== '全部' && !uniqueNames.includes(state.selectedName)) {
+    const lowCount = state.items.filter((i) => (Number(i.qty) || 0) <= LOW_STOCK_LIMIT).length;
+
+    if (
+      state.selectedName !== '全部' &&
+      state.selectedName !== CHIP_LOW_STOCK &&
+      !uniqueNames.includes(state.selectedName)
+    ) {
       state.selectedName = '全部';
     }
-    const chips = ['全部', ...uniqueNames];
-    wrap.innerHTML = chips
-      .map(
-        (name) =>
-          `<button type="button" class="name-chip ${state.selectedName === name ? 'active' : ''}" data-name="${esc(name)}">${esc(name)}</button>`
-      )
-      .join('');
+
+    const parts = [
+      `<button type="button" class="name-chip ${state.selectedName === '全部' ? 'active' : ''}" data-name="全部">全部</button>`,
+      `<button type="button" class="name-chip chip-low ${state.selectedName === CHIP_LOW_STOCK ? 'active' : ''}" data-name="${CHIP_LOW_STOCK}">⚠️缺/少货(${lowCount})</button>`
+    ];
+    for (const name of uniqueNames) {
+      parts.push(
+        `<button type="button" class="name-chip ${state.selectedName === name ? 'active' : ''}" data-name="${esc(name)}">${esc(name)}</button>`
+      );
+    }
+    wrap.innerHTML = parts.join('');
   }
 
   function getFiltered() {
-    const kw = state.search.trim().toLowerCase();
     const matched = state.items.filter((i) => {
-      if (state.selectedName !== '全部' && i.name !== state.selectedName) return false;
-      if (!kw) return true;
-      return i.name.toLowerCase().includes(kw) || i.spec.toLowerCase().includes(kw);
+      if (state.selectedName === CHIP_LOW_STOCK) {
+        if ((Number(i.qty) || 0) > LOW_STOCK_LIMIT) return false;
+      } else if (state.selectedName !== '全部' && i.name !== state.selectedName) {
+        return false;
+      }
+      return matchItemSearch(i, state.search);
     });
+
+    if (state.selectedName === CHIP_LOW_STOCK) {
+      return [...matched].sort((a, b) => {
+        const qa = Number(a.qty) || 0;
+        const qb = Number(b.qty) || 0;
+        if (qa !== qb) return qa - qb;
+        const la = getFirstPinyinLetter(a.name);
+        const lb = getFirstPinyinLetter(b.name);
+        if (la !== lb) return la < lb ? -1 : 1;
+        return zhCompare(a.spec || '', b.spec || '');
+      });
+    }
     return sortItemsByPinyin(matched);
   }
 
@@ -472,20 +864,20 @@
     const tbody = $('tableBody');
     const empty = $('emptyTip');
 
-    let sumWeight = 0;
+    let sumTons = 0;
     let sumQty = 0;
     let sumAmount = 0;
     for (const item of list) {
       const w = Number(item.weight) || 0;
       const p = Number(item.price) || 0;
       const q = Number(item.qty) || 0;
-      sumWeight += w;
+      sumTons += calcTotalTons(w, q);
       sumQty += q;
-      sumAmount += q * p;
+      sumAmount += calcLineAmount(w, p, q);
     }
 
     $('totalRows').textContent = String(list.length);
-    $('totalWeight').textContent = fmtNum(sumWeight);
+    $('totalWeight').textContent = `${fmtTons(sumTons)}吨`;
     $('totalQty').textContent = fmtNum(sumQty);
     $('totalAmount').textContent = `¥${fmtMoney(sumAmount)}`;
 
@@ -501,6 +893,8 @@
         const weightStr = fmtNum(item.weight);
         const priceStr = fmtNum(item.price);
         const qtyStr = fmtNum(item.qty);
+        const qtyNum = Number(item.qty) || 0;
+        const qtyStateClass = qtyNum <= 0 ? 'is-zero' : qtyNum <= LOW_STOCK_LIMIT ? 'is-low' : '';
         return `
           <tr data-id="${esc(item.id)}">
             <td class="cell-info" data-act="edit" data-id="${esc(item.id)}">
@@ -514,7 +908,7 @@
               <button type="button" class="num-pill price-pill ${lenClass(priceStr)}" data-act="price" data-id="${esc(item.id)}">${priceStr}</button>
             </td>
             <td class="cell-num-td">
-              <button type="button" class="num-pill qty-pill ${item.qty <= 0 ? 'is-zero' : ''} ${lenClass(qtyStr)}" data-act="qty" data-id="${esc(item.id)}">${qtyStr}</button>
+              <button type="button" class="num-pill qty-pill ${qtyStateClass} ${lenClass(qtyStr)}" data-act="qty" data-id="${esc(item.id)}">${qtyStr}</button>
             </td>
           </tr>
         `;
@@ -534,6 +928,7 @@
     el.setAttribute('aria-hidden', 'true');
   }
 
+  /* ==================== 弹窗1~4：单行数量/吨价/单重/整行编辑 ==================== */
   function updateQtyModalUI() {
     const item = state.items.find((i) => i.id === state.editingQtyId);
     if (!item) return;
@@ -549,13 +944,13 @@
     submitBtn.className = `btn-save mode-${state.qtyMode}`;
 
     if (state.qtyMode === 'sub') {
-      input.placeholder = '输入减掉的数量（拉走多少）';
+      input.placeholder = '输入减掉的数量（拉走多少支）';
       opEl.textContent = '−';
       opEl.className = 'pv-op';
       submitBtn.textContent = '确认减货';
       quickGrid.style.display = 'grid';
     } else if (state.qtyMode === 'add') {
-      input.placeholder = '输入增加的数量（进货多少）';
+      input.placeholder = '输入增加的数量（进货多少支）';
       opEl.textContent = '+';
       opEl.className = 'pv-op op-add';
       submitBtn.textContent = '确认加货';
@@ -584,20 +979,51 @@
 
     let next = cur;
     let isWarn = false;
+    let calcCount = val;
+
     if (state.qtyMode === 'sub') {
       deltaEl.textContent = fmtNum(val);
       if (val > cur) isWarn = true;
       next = Math.max(0, cur - val);
+      calcCount = val;
     } else if (state.qtyMode === 'add') {
       deltaEl.textContent = fmtNum(val);
       next = cur + val;
+      calcCount = val;
     } else {
       deltaEl.textContent = '改为';
       next = Number.isFinite(raw) && raw >= 0 ? raw : cur;
+      calcCount = next;
     }
 
     resEl.textContent = isWarn ? '0 (不足归零)' : fmtNum(next);
     resEl.classList.toggle('is-warn', isWarn);
+
+    // 实时换算折合吨数、总金额与单支参考价
+    const metaEl = $('qtyCalcMeta');
+    const w = Number(item.weight) || 0;
+    const p = Number(item.price) || 0;
+    const unitPrice = calcUnitPrice(w, p);
+    const labelPrefix = state.qtyMode === 'set' ? '改后总计' : '本次折合';
+
+    if (w > 0 && p > 0) {
+      const tons = calcTotalTons(w, calcCount);
+      const amt = calcLineAmount(w, p, calcCount);
+      metaEl.textContent =
+        calcCount > 0
+          ? `${labelPrefix} ${fmtTons(tons)} 吨 · 约 ¥${fmtMoney(amt)}（单支 ¥${fmtNum(unitPrice)}）`
+          : `单重 ${fmtNum(w)} kg · 吨价 ${fmtNum(p)} 元/吨（单支约 ¥${fmtNum(unitPrice)}）`;
+    } else if (w > 0) {
+      const tons = calcTotalTons(w, calcCount);
+      metaEl.textContent =
+        calcCount > 0
+          ? `${labelPrefix} ${fmtTons(tons)} 吨（单重 ${fmtNum(w)} kg，未填吨价）`
+          : `单重 ${fmtNum(w)} kg/支（填入吨价可自动算支价与总额）`;
+    } else if (p > 0) {
+      metaEl.textContent = `吨价 ${fmtNum(p)} 元/吨（填入单重后可自动算支价与总金额）`;
+    } else {
+      metaEl.textContent = '';
+    }
   }
 
   function openQtyModal(id) {
@@ -614,13 +1040,32 @@
     }, 80);
   }
 
+  function updatePricePreview() {
+    const item = state.items.find((i) => i.id === state.editingPriceId);
+    if (!item) return;
+    const w = Number(item.weight) || 0;
+    const p = parseFloat($('priceInput').value);
+    const priceVal = Number.isFinite(p) && p >= 0 ? p : 0;
+    const el = $('priceUnitPreview');
+    if (w > 0 && priceVal > 0) {
+      const up = calcUnitPrice(w, priceVal);
+      const totalVal = calcLineAmount(w, priceVal, item.qty);
+      el.textContent = `单重 ${fmtNum(w)} kg → 单支约 ¥${fmtNum(up)} · 当前库存货值 ¥${fmtMoney(totalVal)}`;
+    } else if (w > 0) {
+      el.textContent = `单重 ${fmtNum(w)} kg/支，输入吨价实时换算单支价`;
+    } else {
+      el.textContent = '单价为每吨价格（元/吨）；填入单重后可自动换算单支价';
+    }
+  }
+
   function openPriceModal(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
     state.editingPriceId = id;
-    $('priceModalTitle').textContent = `改单价：${item.name}（${item.spec}）`;
+    $('priceModalTitle').textContent = `改吨价：${item.name}（${item.spec}）`;
     $('priceCurrentText').textContent = fmtNum(item.price);
     $('priceInput').value = item.price ? fmtNum(item.price) : '';
+    updatePricePreview();
     openModal('priceModal');
     setTimeout(() => {
       $('priceInput').focus();
@@ -628,13 +1073,30 @@
     }, 80);
   }
 
+  function updateWeightPreview() {
+    const item = state.items.find((i) => i.id === state.editingWeightId);
+    if (!item) return;
+    const w = parseFloat($('weightInput').value);
+    const weightVal = Number.isFinite(w) && w >= 0 ? w : 0;
+    const el = $('weightCalcPreview');
+    const tons = calcTotalTons(weightVal, item.qty);
+    const up = calcUnitPrice(weightVal, item.price);
+    if (weightVal > 0) {
+      const pricePart = up > 0 ? `单支约 ¥${fmtNum(up)} · ` : '';
+      el.textContent = `${pricePart}现有 ${fmtNum(item.qty)} 支合计 ${fmtTons(tons)} 吨`;
+    } else {
+      el.textContent = '填入单支公斤数(kg)，底部总重与总货值将自动联动核算';
+    }
+  }
+
   function openWeightModal(id) {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
     state.editingWeightId = id;
-    $('weightModalTitle').textContent = `改重量：${item.name}（${item.spec}）`;
+    $('weightModalTitle').textContent = `改单重：${item.name}（${item.spec}）`;
     $('weightCurrentText').textContent = fmtNum(item.weight);
     $('weightInput').value = item.weight ? fmtNum(item.weight) : '';
+    updateWeightPreview();
     openModal('weightModal');
     setTimeout(() => {
       $('weightInput').focus();
@@ -642,23 +1104,1079 @@
     }, 80);
   }
 
+  function updateItemModalPreview() {
+    const w = parseFloat($('fieldWeight').value) || 0;
+    const p = parseFloat($('fieldPrice').value) || 0;
+    const q = parseFloat($('fieldQty').value) || 0;
+    const el = $('itemCalcPreview');
+    if (w > 0 || p > 0) {
+      const parts = [];
+      if (w > 0 && p > 0) parts.push(`单支 ¥${fmtNum(calcUnitPrice(w, p))}`);
+      if (w > 0 && q > 0) parts.push(`总重 ${fmtTons(calcTotalTons(w, q))} 吨`);
+      if (w > 0 && p > 0 && q > 0) parts.push(`货值 ¥${fmtMoney(calcLineAmount(w, p, q))}`);
+      el.textContent = parts.join(' · ');
+    } else {
+      el.textContent = '';
+    }
+  }
+
   function openItemModal(id = null) {
     const item = id ? state.items.find((i) => i.id === id) : null;
+    const defaultName =
+      state.selectedName !== '全部' && state.selectedName !== CHIP_LOW_STOCK ? state.selectedName : '';
     $('itemModalTitle').textContent = item ? '修改钢材记录' : '新增钢材';
     $('editId').value = item ? item.id : '';
-    $('fieldName').value = item ? item.name : state.selectedName !== '全部' ? state.selectedName : '';
+    $('fieldName').value = item ? item.name : defaultName;
     $('fieldSpec').value = item ? item.spec : '';
     $('fieldWeight').value = item && item.weight ? fmtNum(item.weight) : '';
     $('fieldPrice').value = item && item.price ? fmtNum(item.price) : '';
     $('fieldQty').value = item ? fmtNum(item.qty) : '';
     $('btnDelete').style.display = item ? 'inline-block' : 'none';
+    updateItemModalPreview();
     openModal('itemModal');
-    setTimeout(() => (item || state.selectedName === '全部' ? $('fieldName') : $('fieldSpec')).focus(), 80);
+    setTimeout(() => (item || !defaultName ? $('fieldName') : $('fieldSpec')).focus(), 80);
   }
 
-  /** 导出与备份 */
+  /* ==================== 弹窗5：按品名批量改吨价 ==================== */
+  function getBatchTargetItems() {
+    const targetName = $('batchNameSelect').value;
+    const skipZero = $('batchSkipZero').checked;
+    return state.items.filter((i) => {
+      if (targetName !== '__ALL__' && i.name !== targetName) return false;
+      if (state.batchMode !== 'set' && skipZero && (Number(i.price) || 0) <= 0) return false;
+      return true;
+    });
+  }
+
+  function calcBatchNextPrice(oldPrice, val) {
+    if (state.batchMode === 'add') return roundNum((Number(oldPrice) || 0) + val, 2);
+    if (state.batchMode === 'sub') return Math.max(0, roundNum((Number(oldPrice) || 0) - val, 2));
+    return roundNum(val, 2);
+  }
+
+  function updateBatchPriceUI() {
+    document.querySelectorAll('#batchModeBar .mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === state.batchMode);
+    });
+    const input = $('batchPriceInput');
+    const submitBtn = $('batchSubmitBtn');
+    const skipWrap = $('batchSkipZeroWrap');
+    const quickWrap = $('batchQuickGrid');
+
+    submitBtn.className = `btn-save mode-${state.batchMode}`;
+    if (state.batchMode === 'add') {
+      input.placeholder = '输入上涨金额（元/吨）';
+      submitBtn.textContent = '确认批量涨价';
+      skipWrap.style.display = 'inline-flex';
+      quickWrap.style.display = 'grid';
+    } else if (state.batchMode === 'sub') {
+      input.placeholder = '输入下调金额（元/吨）';
+      submitBtn.textContent = '确认批量降价';
+      skipWrap.style.display = 'inline-flex';
+      quickWrap.style.display = 'grid';
+    } else {
+      input.placeholder = '输入统一吨价（元/吨）';
+      submitBtn.textContent = '确认统一设价';
+      skipWrap.style.display = 'none';
+      quickWrap.style.display = 'none';
+    }
+    updateBatchPreview();
+  }
+
+  function updateBatchPreview() {
+    const targets = getBatchTargetItems();
+    const raw = parseFloat($('batchPriceInput').value);
+    const val = Number.isFinite(raw) && raw >= 0 ? raw : null;
+    const el = $('batchPreview');
+
+    if (targets.length === 0) {
+      el.textContent =
+        state.batchMode !== 'set' && $('batchSkipZero').checked
+          ? '当前所选品名下没有已填吨价的记录（可取消勾选“跳过0元”或改用“统一设为”）'
+          : '当前所选品名下没有钢材记录';
+      return;
+    }
+    if (val === null) {
+      el.textContent = `已选中 ${targets.length} 条记录，请输入金额查看调价预览`;
+      return;
+    }
+    const samples = targets.slice(0, 2).map((it) => {
+      const nextP = calcBatchNextPrice(it.price, val);
+      return `${it.name} ${it.spec}：${fmtNum(it.price)} → ${fmtNum(nextP)}`;
+    });
+    el.textContent = `将批量调整 ${targets.length} 条（例：${samples.join('；')}）`;
+  }
+
+  function openBatchPriceModal() {
+    const select = $('batchNameSelect');
+    const counts = new Map();
+    for (const it of sortItemsByPinyin(state.items)) {
+      if (!it.name) continue;
+      counts.set(it.name, (counts.get(it.name) || 0) + 1);
+    }
+    const opts = [`<option value="__ALL__">全部钢材（共 ${state.items.length} 条）</option>`];
+    for (const [name, cnt] of counts.entries()) {
+      opts.push(`<option value="${esc(name)}">${esc(name)}（${cnt} 条）</option>`);
+    }
+    select.innerHTML = opts.join('');
+    if (state.selectedName !== '全部' && state.selectedName !== CHIP_LOW_STOCK && counts.has(state.selectedName)) {
+      select.value = state.selectedName;
+    } else {
+      select.value = '__ALL__';
+    }
+    $('batchPriceInput').value = '';
+    updateBatchPriceUI();
+    closeModal('moreModal');
+    openModal('batchPriceModal');
+    setTimeout(() => $('batchPriceInput').focus(), 80);
+  }
+
+  /* ==================== 弹窗6：出入库操作流水记录 ==================== */
+  function formatLogTime(isoStr) {
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    if (d.toDateString() === yest.toDateString()) return `昨天 ${hm}`;
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+  }
+
+  function getFilteredLogs() {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const sevenDaysAgo = startOfToday - 6 * 86400000;
+
+    return state.logs.filter((lg) => {
+      const ts = new Date(lg.created_at).getTime();
+      if (state.logRange === 'today' && ts < startOfToday) return false;
+      if (state.logRange === '7d' && ts < sevenDaysAgo) return false;
+      const delta = Number(lg.delta) || 0;
+      if (state.logType === 'out' && delta >= 0) return false;
+      if (state.logType === 'in' && delta <= 0) return false;
+      return true;
+    });
+  }
+
+  function renderLogsModal() {
+    const list = getFilteredLogs();
+    let outCount = 0;
+    let outQty = 0;
+    let outTons = 0;
+    let outAmt = 0;
+    let inCount = 0;
+    let inQty = 0;
+    let inTons = 0;
+
+    for (const lg of list) {
+      const d = Number(lg.delta) || 0;
+      const w = Number(lg.weight) || 0;
+      const p = Number(lg.price) || 0;
+      if (d < 0) {
+        const absQ = Math.abs(d);
+        outCount += 1;
+        outQty += absQ;
+        outTons += calcTotalTons(w, absQ);
+        outAmt += calcLineAmount(w, p, absQ);
+      } else if (d > 0) {
+        inCount += 1;
+        inQty += d;
+        inTons += calcTotalTons(w, d);
+      }
+    }
+
+    $('logSummary').innerHTML = `
+      <div class="log-sum-card is-out">
+        <div class="log-sum-title">出库合计（${outCount} 笔）</div>
+        <div class="log-sum-main">−${fmtNum(outQty)} 支 · ${fmtTons(outTons)} 吨</div>
+        <div class="log-sum-sub">货值约 ¥${fmtMoney(outAmt)}</div>
+      </div>
+      <div class="log-sum-card is-in">
+        <div class="log-sum-title">入库合计（${inCount} 笔）</div>
+        <div class="log-sum-main">+${fmtNum(inQty)} 支 · ${fmtTons(inTons)} 吨</div>
+        <div class="log-sum-sub">已同步云端流水</div>
+      </div>
+    `;
+
+    const listEl = $('logList');
+    if (list.length === 0) {
+      listEl.innerHTML = '<div class="bill-empty">当前筛选范围内暂无出入库记录<br/>每次加减库存或开单扣库都会自动记录在这里</div>';
+      return;
+    }
+
+    listEl.innerHTML = list
+      .map((lg) => {
+        const d = Number(lg.delta) || 0;
+        const absQ = Math.abs(d);
+        const cls = d < 0 ? 'out' : d > 0 ? 'in' : 'set';
+        const actionTag =
+          lg.action === 'bill_sub'
+            ? '开单出库 '
+            : lg.action === 'undo'
+            ? '撤销 '
+            : lg.action === 'set'
+            ? '盘点改数 '
+            : '';
+        const badgeText = d < 0 ? `${actionTag}−${fmtNum(absQ)}支` : d > 0 ? `${actionTag}+${fmtNum(d)}支` : `${actionTag}无变动`;
+        const tons = calcTotalTons(lg.weight, absQ);
+        const amt = calcLineAmount(lg.weight, lg.price, absQ);
+        const extraParts = [];
+        if (tons > 0) extraParts.push(`${fmtTons(tons)}吨`);
+        if (amt > 0) extraParts.push(`¥${fmtMoney(amt)}`);
+        return `
+          <div class="log-item">
+            <div class="log-top">
+              <div class="log-name">${esc(lg.name)} ${esc(lg.spec)}</div>
+              <span class="log-badge ${cls}">${esc(badgeText)}</span>
+            </div>
+            <div class="log-mid">
+              <span>${esc(formatLogTime(lg.created_at))} · 库存 ${fmtNum(lg.before_qty)} → ${fmtNum(lg.after_qty)}</span>
+              ${extraParts.length ? `<span class="log-money">${esc(extraParts.join(' · '))}</span>` : ''}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  async function copyLogsText() {
+    const list = getFilteredLogs();
+    if (list.length === 0) return toast('当前没有流水可复制');
+    const rangeName = state.logRange === 'today' ? '今日' : state.logRange === '7d' ? '近7天' : '全部';
+    const lines = list.map((lg, idx) => {
+      const d = Number(lg.delta) || 0;
+      const absQ = Math.abs(d);
+      const sign = d < 0 ? `出库-${fmtNum(absQ)}支` : d > 0 ? `入库+${fmtNum(d)}支` : '改数';
+      const tons = calcTotalTons(lg.weight, absQ);
+      const amt = calcLineAmount(lg.weight, lg.price, absQ);
+      const tPart = tons > 0 ? ` ${fmtTons(tons)}吨` : '';
+      const aPart = amt > 0 ? ` ¥${fmtMoney(amt)}` : '';
+      return `${idx + 1}. [${formatLogTime(lg.created_at)}] ${lg.name} ${lg.spec} ${sign}${tPart}${aPart} (余${fmtNum(lg.after_qty)})`;
+    });
+    const text = `【钢材出入库记录 · ${rangeName}】\n${lines.join('\n')}`;
+    await writeClipboard(text);
+    toast('已复制流水记录，可直接发微信');
+  }
+
+  /* ==================== 弹窗7：三合一算账工具箱 ==================== */
+  function switchCalcTab(tab) {
+    state.calcTab = tab;
+    document.querySelectorAll('#calcTabBar .calc-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    $('calcPaneBill').classList.toggle('active', tab === 'bill');
+    $('calcPaneStd').classList.toggle('active', tab === 'std');
+    $('calcPaneTheory').classList.toggle('active', tab === 'theory');
+    if (tab === 'bill') {
+      populateBillNameFilter();
+      renderBillList();
+    } else if (tab === 'theory') {
+      renderTheoryFields();
+      calcTheoryWeight();
+    }
+  }
+
+  function openCalcModal(tab = 'bill') {
+    switchCalcTab(tab);
+    openModal('calcModal');
+  }
+
+  /* ---------- Tab 1: 开单算账 ---------- */
+  function populateBillNameFilter() {
+    const sel = $('billNameFilter');
+    const prev = sel.value || '全部';
+    const names = Array.from(new Set(sortItemsByPinyin(state.items).map((i) => i.name).filter(Boolean)));
+    sel.innerHTML =
+      '<option value="全部">全部品名</option>' +
+      names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    sel.value = names.includes(prev) ? prev : '全部';
+  }
+
+  function renderBillSearchResults() {
+    const kw = $('billSearchInput').value.trim();
+    const filterName = $('billNameFilter').value;
+    const box = $('billSearchResults');
+    if (!kw && filterName === '全部') {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    const matched = sortItemsByPinyin(
+      state.items.filter((i) => {
+        if (filterName !== '全部' && i.name !== filterName) return false;
+        return matchItemSearch(i, kw);
+      })
+    ).slice(0, 30);
+
+    if (matched.length === 0) {
+      box.style.display = 'block';
+      box.innerHTML = '<div class="bill-res-item"><span class="bill-res-sub">没有匹配的库存钢材，可点右侧「＋手填」</span></div>';
+      return;
+    }
+
+    box.style.display = 'block';
+    box.innerHTML = matched
+      .map(
+        (it) => `
+          <div class="bill-res-item" data-pick-id="${esc(it.id)}">
+            <div class="bill-res-info">
+              <div class="bill-res-name">${esc(it.name)} ${esc(it.spec)}</div>
+              <div class="bill-res-sub">单重:${fmtNum(it.weight)}kg · 吨价:${fmtNum(it.price)}元 · 库存:${fmtNum(it.qty)}支</div>
+            </div>
+            <span class="bill-res-add">＋加入</span>
+          </div>
+        `
+      )
+      .join('');
+  }
+
+  function addStockItemToBill(stockId) {
+    const item = state.items.find((i) => i.id === stockId);
+    if (!item) return;
+    const existing = state.billItems.find((b) => b.stockId === stockId);
+    if (existing) {
+      existing.qty = roundNum((Number(existing.qty) || 0) + 1, 2);
+      toast(`「${item.name} ${item.spec}」数量已 +1`);
+    } else {
+      state.billItems.push({
+        bid: uid('b'),
+        stockId: item.id,
+        name: `${item.name} ${item.spec}`,
+        byTon: false,
+        qty: 1,
+        weight: Number(item.weight) || 0,
+        price: Number(item.price) || 0
+      });
+    }
+    $('billSearchInput').value = '';
+    $('billSearchResults').style.display = 'none';
+    saveBillDraft();
+    renderBillList();
+  }
+
+  function addManualItemToBill(preset = {}) {
+    state.billItems.push({
+      bid: uid('b'),
+      stockId: null,
+      name: preset.name || '临时钢材',
+      byTon: Boolean(preset.byTon),
+      qty: preset.qty ?? 1,
+      weight: preset.weight ?? 0,
+      price: preset.price ?? 0
+    });
+    saveBillDraft();
+    renderBillList();
+  }
+
+  function getBillRowMetrics(row) {
+    const q = Number(row.qty) || 0;
+    const w = Number(row.weight) || 0;
+    const p = Number(row.price) || 0;
+    if (row.byTon) {
+      const tons = Math.max(0, q);
+      const amt = tons * Math.max(0, p);
+      return { tons, amt, unitPrice: 0 };
+    }
+    return {
+      tons: calcTotalTons(w, q),
+      amt: calcLineAmount(w, p, q),
+      unitPrice: calcUnitPrice(w, p)
+    };
+  }
+
+  function buildBillRowFootHtml(row) {
+    const { tons, amt, unitPrice } = getBillRowMetrics(row);
+    const stock = row.stockId ? state.items.find((i) => i.id === row.stockId) : null;
+    const leftParts = [];
+    if (row.byTon) {
+      leftParts.push(`按吨计价 · ${fmtTons(tons)} 吨`);
+    } else {
+      if (unitPrice > 0) leftParts.push(`单支 ¥${fmtNum(unitPrice)}`);
+      if (tons > 0) leftParts.push(`小计 ${fmtTons(tons)} 吨`);
+      if ((Number(row.weight) || 0) <= 0) {
+        leftParts.push('<span class="bill-warn">请填单重(kg)</span>');
+      }
+      if (stock) {
+        const curQty = Number(stock.qty) || 0;
+        const needQty = Number(row.qty) || 0;
+        if (needQty > curQty) {
+          leftParts.push(`<span class="bill-warn">超库存(剩${fmtNum(curQty)})</span>`);
+        } else {
+          leftParts.push(`库存 ${fmtNum(curQty)}支`);
+        }
+      }
+    }
+    return `
+      <span>${leftParts.join(' · ')}</span>
+      <span class="bill-sub-money">¥${fmtMoney(amt)}</span>
+    `;
+  }
+
+  function updateBillTotals() {
+    let totalPieces = 0;
+    let totalTons = 0;
+    let goodsAmount = 0;
+    for (const row of state.billItems) {
+      const { tons, amt } = getBillRowMetrics(row);
+      if (!row.byTon) totalPieces += Number(row.qty) || 0;
+      totalTons += tons;
+      goodsAmount += amt;
+    }
+    const freight = Math.max(0, parseFloat(state.billFreight) || 0);
+    const discount = Math.max(0, parseFloat(state.billDiscount) || 0);
+    const finalAmt = Math.max(0, goodsAmount + freight - discount);
+
+    $('billTotalCount').textContent = `${state.billItems.length}款 · ${fmtNum(totalPieces)}支`;
+    $('billTotalTons').textContent = `${fmtTons(totalTons)}吨`;
+    $('billTotalAmount').textContent = `¥${fmtMoney(finalAmt)}`;
+  }
+
+  function renderBillList() {
+    $('billFreight').value = state.billFreight;
+    $('billDiscount').value = state.billDiscount;
+    const listEl = $('billItemsList');
+
+    if (state.billItems.length === 0) {
+      listEl.innerHTML =
+        '<div class="bill-empty">在上方选品名或搜规格加入钢材，也可点「＋手填」<br/>自动算单支价、整车总吨数与应收总额（不改库存原价）</div>';
+      updateBillTotals();
+      return;
+    }
+
+    listEl.innerHTML = state.billItems
+      .map((row) => {
+        const isStock = Boolean(row.stockId);
+        const inputsHtml = row.byTon
+          ? `
+            <div class="bill-inputs by-ton">
+              <label class="mini-field">
+                <span>过磅重量(吨)</span>
+                <input type="number" step="any" min="0" inputmode="decimal" data-bfield="qty" data-bid="${esc(row.bid)}" value="${row.qty === '' ? '' : fmtNum(row.qty, 3)}" />
+              </label>
+              <label class="mini-field">
+                <span>报吨价(元/吨)</span>
+                <input type="number" step="any" min="0" inputmode="decimal" data-bfield="price" data-bid="${esc(row.bid)}" value="${row.price === '' ? '' : fmtNum(row.price)}" />
+              </label>
+            </div>
+          `
+          : `
+            <div class="bill-inputs">
+              <label class="mini-field">
+                <span>支数</span>
+                <input type="number" step="any" min="0" inputmode="decimal" data-bfield="qty" data-bid="${esc(row.bid)}" value="${row.qty === '' ? '' : fmtNum(row.qty)}" />
+              </label>
+              <label class="mini-field">
+                <span>单重(kg)</span>
+                <input type="number" step="any" min="0" inputmode="decimal" data-bfield="weight" data-bid="${esc(row.bid)}" value="${row.weight === '' ? '' : fmtNum(row.weight)}" />
+              </label>
+              <label class="mini-field">
+                <span>报吨价(元)</span>
+                <input type="number" step="any" min="0" inputmode="decimal" data-bfield="price" data-bid="${esc(row.bid)}" value="${row.price === '' ? '' : fmtNum(row.price)}" />
+              </label>
+            </div>
+          `;
+        return `
+          <div class="bill-card" data-bid="${esc(row.bid)}">
+            <div class="bill-card-head">
+              <div class="bill-card-title">
+                <span class="bill-tag ${isStock ? 'stock' : 'manual'}">${isStock ? '库存' : '临时'}</span>
+                ${
+                  isStock
+                    ? `<span class="bill-name-text">${esc(row.name)}</span>`
+                    : `<input type="text" class="bill-name-input" data-bfield="name" data-bid="${esc(row.bid)}" value="${esc(row.name)}" placeholder="品名规格" />`
+                }
+              </div>
+              ${
+                !isStock
+                  ? `<button type="button" class="bill-mode-toggle" data-btoggle="${esc(row.bid)}">${row.byTon ? '切按支' : '切按吨'}</button>`
+                  : ''
+              }
+              <button type="button" class="bill-del-btn" data-bdel="${esc(row.bid)}" aria-label="移除">✕</button>
+            </div>
+            ${inputsHtml}
+            <div class="bill-card-foot" data-bfoot="${esc(row.bid)}">${buildBillRowFootHtml(row)}</div>
+          </div>
+        `;
+      })
+      .join('');
+    updateBillTotals();
+  }
+
+  async function copyBillQuote() {
+    if (state.billItems.length === 0) return toast('请先添加要报价的钢材');
+    let totalPieces = 0;
+    let totalTons = 0;
+    let goodsAmount = 0;
+
+    const lines = state.billItems.map((row, idx) => {
+      const { tons, amt, unitPrice } = getBillRowMetrics(row);
+      totalTons += tons;
+      goodsAmount += amt;
+      if (row.byTon) {
+        return `${idx + 1}. ${row.name}：${fmtTons(tons)}吨 × ${fmtNum(row.price)}元/吨 = ¥${fmtMoney(amt)}`;
+      }
+      totalPieces += Number(row.qty) || 0;
+      const upStr = unitPrice > 0 ? `（约¥${fmtNum(unitPrice)}/支）` : '';
+      return `${idx + 1}. ${row.name}：${fmtNum(row.qty)}支 × ${fmtNum(row.weight)}kg = ${fmtTons(tons)}吨，${fmtNum(row.price)}元/吨${upStr}，小计 ¥${fmtMoney(amt)}`;
+    });
+
+    const freight = Math.max(0, parseFloat(state.billFreight) || 0);
+    const discount = Math.max(0, parseFloat(state.billDiscount) || 0);
+    const finalAmt = Math.max(0, goodsAmount + freight - discount);
+
+    const extras = [];
+    if (freight > 0) extras.push(`运费/装卸：+¥${fmtMoney(freight)}`);
+    if (discount > 0) extras.push(`优惠/抹零：-¥${fmtMoney(discount)}`);
+
+    const dateStr = new Date().toLocaleDateString('zh-CN');
+    const text = [
+      `【钢材报价 / 发货明细】(${dateStr})`,
+      ...lines,
+      '----------------',
+      `货品合计：${state.billItems.length}款 ${fmtNum(totalPieces)}支 · 总重 ${fmtTons(totalTons)} 吨`,
+      ...extras,
+      `应收总额：¥${fmtMoney(finalAmt)}`
+    ].join('\n');
+
+    await writeClipboard(text);
+    toast('已复制报价单，可直接发微信');
+  }
+
+  async function deductBillFromStock() {
+    const stockRows = state.billItems.filter((r) => r.stockId && (Number(r.qty) || 0) > 0);
+    if (stockRows.length === 0) {
+      return toast('清单里没有关联库存的钢材可扣减');
+    }
+    const previewLines = [];
+    const actions = [];
+    for (const row of stockRows) {
+      const item = state.items.find((i) => i.id === row.stockId);
+      if (!item) continue;
+      const cut = Number(row.qty) || 0;
+      const oldQty = Number(item.qty) || 0;
+      const nextQty = Math.max(0, roundNum(oldQty - cut, 4));
+      previewLines.push(`• ${item.name} ${item.spec}：−${fmtNum(cut)} 支（${fmtNum(oldQty)} → ${fmtNum(nextQty)}）`);
+      actions.push({ item, cut, oldQty, nextQty });
+    }
+    if (actions.length === 0) return toast('未找到对应库存记录');
+
+    const ok = confirm(`确认按开单明细扣减以下 ${actions.length} 款库存吗？\n\n${previewLines.join('\n')}`);
+    if (!ok) return;
+
+    for (const act of actions) {
+      act.item.qty = act.nextQty;
+      dispatchCloudOp({
+        type: 'adjust_qty',
+        id: act.item.id,
+        delta: -act.cut,
+        fallbackQty: act.nextQty
+      });
+      recordStockLog({
+        item: act.item,
+        action: 'bill_sub',
+        delta: -act.cut,
+        beforeQty: act.oldQty,
+        afterQty: act.nextQty,
+        note: '开单一键出库'
+      });
+    }
+    saveLocalCache();
+    render();
+    renderBillList();
+    toast(`已一键扣减 ${actions.length} 款库存并记入出库流水`);
+  }
+
+  /* ---------- Tab 2: 普通计算器 + 单笔吨价速算 ---------- */
+  let lastQuickTotal = 0;
+  function updateQuickSteelBar() {
+    const w = parseFloat($('quickW').value) || 0;
+    const q = parseFloat($('quickQ').value) || 0;
+    const p = parseFloat($('quickP').value) || 0;
+    const resEl = $('quickSteelResult');
+    const sendBtn = $('btnQuickSendToCalc');
+
+    if (w <= 0 && q <= 0 && p <= 0) {
+      resEl.textContent = '填入单重、支数、吨价自动换算';
+      sendBtn.style.display = 'none';
+      lastQuickTotal = 0;
+      return;
+    }
+
+    const parts = [];
+    const up = calcUnitPrice(w, p);
+    const tons = calcTotalTons(w, q);
+    const total = calcLineAmount(w, p, q);
+    if (up > 0) parts.push(`单支 ¥${fmtNum(up)}`);
+    if (tons > 0) parts.push(`总重 ${fmtTons(tons)}吨`);
+    if (total > 0) parts.push(`总价 ¥${fmtMoney(total)}`);
+    resEl.textContent = parts.length ? parts.join(' ｜ ') : '继续填写其他项自动算结果';
+
+    if (total > 0 || up > 0) {
+      lastQuickTotal = roundNum(total > 0 ? total : up, 2);
+      sendBtn.style.display = 'inline-block';
+    } else {
+      lastQuickTotal = 0;
+      sendBtn.style.display = 'none';
+    }
+  }
+
+  /** 安全四则算式求值器（Shunting-yard 算法，绝不使用 eval） */
+  function safeEvalArithmetic(exprStr) {
+    const cleaned = String(exprStr || '')
+      .replace(/×/g, '*')
+      .replace(/÷/g, '/')
+      .replace(/−/g, '-')
+      .replace(/\s+/g, '');
+    if (!cleaned) return 0;
+
+    // 分词
+    const tokens = [];
+    let i = 0;
+    while (i < cleaned.length) {
+      const ch = cleaned[i];
+      if ((ch >= '0' && ch <= '9') || ch === '.') {
+        let numStr = '';
+        let dots = 0;
+        while (i < cleaned.length && ((cleaned[i] >= '0' && cleaned[i] <= '9') || cleaned[i] === '.')) {
+          if (cleaned[i] === '.') dots += 1;
+          if (dots > 1) throw new Error('bad number');
+          numStr += cleaned[i];
+          i += 1;
+        }
+        let val = parseFloat(numStr);
+        if (!Number.isFinite(val)) throw new Error('bad number');
+        if (cleaned[i] === '%') {
+          val = val / 100;
+          i += 1;
+        }
+        tokens.push({ type: 'num', val });
+      } else if ('+-*/'.includes(ch)) {
+        // 处理一元正负号
+        const prev = tokens[tokens.length - 1];
+        if ((ch === '-' || ch === '+') && (!prev || prev.type === 'op')) {
+          let numStr = ch;
+          i += 1;
+          while (i < cleaned.length && ((cleaned[i] >= '0' && cleaned[i] <= '9') || cleaned[i] === '.')) {
+            numStr += cleaned[i];
+            i += 1;
+          }
+          if (numStr === '-' || numStr === '+') throw new Error('bad unary');
+          let val = parseFloat(numStr);
+          if (cleaned[i] === '%') {
+            val = val / 100;
+            i += 1;
+          }
+          tokens.push({ type: 'num', val });
+        } else {
+          tokens.push({ type: 'op', val: ch });
+          i += 1;
+        }
+      } else if (ch === '%') {
+        const prev = tokens[tokens.length - 1];
+        if (prev && prev.type === 'num') prev.val = prev.val / 100;
+        i += 1;
+      } else {
+        throw new Error('bad char');
+      }
+    }
+
+    // 去除末尾悬挂运算符
+    while (tokens.length > 0 && tokens[tokens.length - 1].type === 'op') {
+      tokens.pop();
+    }
+    if (tokens.length === 0) return 0;
+
+    const prec = { '+': 1, '-': 1, '*': 2, '/': 2 };
+    const output = [];
+    const ops = [];
+    for (const tk of tokens) {
+      if (tk.type === 'num') {
+        output.push(tk.val);
+      } else {
+        while (ops.length > 0 && prec[ops[ops.length - 1]] >= prec[tk.val]) {
+          output.push(ops.pop());
+        }
+        ops.push(tk.val);
+      }
+    }
+    while (ops.length > 0) output.push(ops.pop());
+
+    const stack = [];
+    for (const tk of output) {
+      if (typeof tk === 'number') {
+        stack.push(tk);
+      } else {
+        const b = stack.pop();
+        const a = stack.pop();
+        if (a === undefined || b === undefined) throw new Error('syntax');
+        if (tk === '+') stack.push(a + b);
+        else if (tk === '-') stack.push(a - b);
+        else if (tk === '*') stack.push(a * b);
+        else if (tk === '/') {
+          if (b === 0) throw new Error('div0');
+          stack.push(a / b);
+        }
+      }
+    }
+    if (stack.length !== 1 || !Number.isFinite(stack[0])) throw new Error('syntax');
+    return roundNum(stack[0], 6);
+  }
+
+  function formatExprPretty(expr) {
+    return String(expr || '')
+      .replace(/\*/g, '×')
+      .replace(/\//g, '÷')
+      .replace(/-/g, '−');
+  }
+
+  function updateStdScreen(previewVal = null) {
+    $('stdExpr').textContent = formatExprPretty(state.stdExpr);
+    if (previewVal !== null) {
+      $('stdDisplay').textContent = String(previewVal);
+      return;
+    }
+    if (!state.stdExpr) {
+      $('stdDisplay').textContent = '0';
+      return;
+    }
+    try {
+      const val = safeEvalArithmetic(state.stdExpr);
+      $('stdDisplay').textContent = fmtNum(val, 4);
+    } catch {
+      $('stdDisplay').textContent = formatExprPretty(state.stdExpr);
+    }
+  }
+
+  function handleStdKey(key) {
+    if (key === 'C') {
+      state.stdExpr = '';
+      state.stdJustEvaluated = false;
+      updateStdScreen('0');
+      return;
+    }
+    if (key === 'BS') {
+      state.stdJustEvaluated = false;
+      state.stdExpr = state.stdExpr.slice(0, -1);
+      updateStdScreen();
+      return;
+    }
+    if (key === '=') {
+      if (!state.stdExpr) return;
+      try {
+        const res = safeEvalArithmetic(state.stdExpr);
+        const resStr = fmtNum(res, 4);
+        $('stdExpr').textContent = `${formatExprPretty(state.stdExpr)} =`;
+        $('stdDisplay').textContent = resStr;
+        state.stdExpr = resStr;
+        state.stdJustEvaluated = true;
+      } catch (err) {
+        $('stdDisplay').textContent = err && err.message === 'div0' ? '不能除以0' : '算式有误';
+        state.stdJustEvaluated = true;
+      }
+      return;
+    }
+
+    const isOp = ['+', '-', '*', '/'].includes(key);
+    if (state.stdJustEvaluated) {
+      state.stdJustEvaluated = false;
+      if (!isOp && key !== '%') {
+        state.stdExpr = '';
+      }
+    }
+
+    if (isOp) {
+      if (!state.stdExpr) {
+        if (key === '-') state.stdExpr = '-';
+      } else if (/[+\-*/]$/.test(state.stdExpr)) {
+        state.stdExpr = state.stdExpr.slice(0, -1) + key;
+      } else {
+        state.stdExpr += key;
+      }
+    } else if (key === '.') {
+      const seg = state.stdExpr.split(/[+\-*/]/).pop() || '';
+      if (!seg.includes('.')) {
+        state.stdExpr += seg === '' ? '0.' : '.';
+      }
+    } else if (key === '%') {
+      if (state.stdExpr && /[0-9]$/.test(state.stdExpr)) {
+        state.stdExpr += '%';
+      }
+    } else {
+      state.stdExpr += key;
+    }
+    updateStdScreen();
+  }
+
+  /* ---------- Tab 3: 国标钢材理论单重速算 ---------- */
+  function renderTheoryFields(preset = {}) {
+    const box = $('theoryFields');
+    const galvWrap = $('theoryGalvWrap');
+    const type = state.theoryType;
+    box.className = 'theory-fields';
+
+    if (type === 'square') {
+      box.classList.add('cols-3');
+      galvWrap.style.display = 'inline-flex';
+      box.innerHTML = `
+        <label class="mini-field"><span>边长A(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thA" value="${esc(preset.a ?? '')}" placeholder="如 50" /></label>
+        <label class="mini-field"><span>边长B(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thB" value="${esc(preset.b ?? '')}" placeholder="方管可留空" /></label>
+        <label class="mini-field"><span>壁厚(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thT" value="${esc(preset.t ?? '')}" placeholder="如 2.0" /></label>
+      `;
+    } else if (type === 'round_pipe') {
+      galvWrap.style.display = 'inline-flex';
+      box.innerHTML = `
+        <label class="mini-field"><span>外径(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thD" value="${esc(preset.d ?? '')}" placeholder="如 48" /></label>
+        <label class="mini-field"><span>壁厚(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thT" value="${esc(preset.t ?? '')}" placeholder="如 1.9" /></label>
+      `;
+    } else if (type === 'angle') {
+      box.classList.add('cols-3');
+      galvWrap.style.display = 'inline-flex';
+      box.innerHTML = `
+        <label class="mini-field"><span>边宽A(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thA" value="${esc(preset.a ?? '')}" placeholder="如 50" /></label>
+        <label class="mini-field"><span>边宽B(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thB" value="${esc(preset.b ?? '')}" placeholder="等边留空" /></label>
+        <label class="mini-field"><span>边厚(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thT" value="${esc(preset.t ?? '')}" placeholder="如 5" /></label>
+      `;
+    } else if (type === 'flat') {
+      galvWrap.style.display = 'inline-flex';
+      box.innerHTML = `
+        <label class="mini-field"><span>宽度(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thW" value="${esc(preset.w ?? '')}" placeholder="如 30" /></label>
+        <label class="mini-field"><span>厚度(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thT" value="${esc(preset.t ?? '')}" placeholder="如 2.5" /></label>
+      `;
+    } else if (type === 'rebar') {
+      galvWrap.style.display = 'none';
+      box.classList.add('cols-1');
+      box.innerHTML = `
+        <label class="mini-field"><span>直径(mm)</span><input type="number" step="any" min="0" inputmode="decimal" id="thD" value="${esc(preset.d ?? '')}" placeholder="如 12" /></label>
+      `;
+    } else {
+      galvWrap.style.display = 'inline-flex';
+      box.classList.add('cols-1');
+      const selKey = preset.sectionKey || SECTION_STEEL_TABLE[0].key;
+      box.innerHTML = `
+        <label class="mini-field">
+          <span>选择国标型号（槽钢 / 工字钢）</span>
+          <select id="thSection">
+            ${SECTION_STEEL_TABLE.map(
+              (s) =>
+                `<option value="${esc(s.key)}" ${s.key === selKey ? 'selected' : ''}>${esc(s.label)} · ${s.kgPerM}kg/m</option>`
+            ).join('')}
+          </select>
+        </label>
+      `;
+    }
+
+    updateTheoryTargetUI();
+    calcTheoryWeight();
+  }
+
+  function updateTheoryTargetUI() {
+    const bar = $('theoryTargetBar');
+    const applyBtn = $('btnTheoryApply');
+    const item = state.theoryTargetId ? state.items.find((i) => i.id === state.theoryTargetId) : null;
+    if (item) {
+      bar.style.display = 'flex';
+      $('theoryTargetText').textContent = `关联库存：${item.name}（${item.spec}）`;
+      applyBtn.textContent = `✅ 填入「${item.name}」单重`;
+      $('theoryPickWrap').style.display = 'none';
+    } else {
+      bar.style.display = 'none';
+      applyBtn.textContent = '✅ 选一行填入单重';
+    }
+  }
+
+  function calcTheoryWeight() {
+    const type = state.theoryType;
+    const len = parseFloat($('theoryLen').value) || 0;
+    const galvFactor = $('theoryGalv').checked && type !== 'rebar' ? 1.06 : 1;
+    const tonPrice = parseFloat($('theoryTonPrice').value) || 0;
+
+    let kgPerM = 0;
+    let label = '';
+
+    if (type === 'square') {
+      const a = parseFloat($('thA')?.value) || 0;
+      const bRaw = parseFloat($('thB')?.value);
+      const b = Number.isFinite(bRaw) && bRaw > 0 ? bRaw : a;
+      const t = parseFloat($('thT')?.value) || 0;
+      if (a > 0 && b > 0 && t > 0 && t * 2 < Math.min(a, b)) {
+        kgPerM = ((a + b) * 2 - 4 * t) * t * 0.00785;
+        label = a === b ? `方管 ${a}×${a}×${t}` : `方矩管 ${a}×${b}×${t}`;
+      }
+    } else if (type === 'round_pipe') {
+      const d = parseFloat($('thD')?.value) || 0;
+      const t = parseFloat($('thT')?.value) || 0;
+      if (d > 0 && t > 0 && t * 2 < d) {
+        kgPerM = (d - t) * t * 0.02466;
+        label = `圆管 ${d}×${t}`;
+      }
+    } else if (type === 'angle') {
+      const a = parseFloat($('thA')?.value) || 0;
+      const bRaw = parseFloat($('thB')?.value);
+      const b = Number.isFinite(bRaw) && bRaw > 0 ? bRaw : a;
+      const t = parseFloat($('thT')?.value) || 0;
+      if (a > 0 && b > 0 && t > 0 && t < Math.min(a, b)) {
+        kgPerM = (a + b - t) * t * 0.00785;
+        label = a === b ? `角钢 ${a}×${t}` : `不等边角钢 ${a}×${b}×${t}`;
+      }
+    } else if (type === 'flat') {
+      const w = parseFloat($('thW')?.value) || 0;
+      const t = parseFloat($('thT')?.value) || 0;
+      if (w > 0 && t > 0) {
+        kgPerM = w * t * 0.00785;
+        label = `扁铁/钢板 ${w}×${t}`;
+      }
+    } else if (type === 'rebar') {
+      const d = parseFloat($('thD')?.value) || 0;
+      if (d > 0) {
+        kgPerM = d * d * 0.00617;
+        label = `圆钢/螺纹钢 Ø${d}`;
+      }
+    } else if (type === 'channel') {
+      const key = $('thSection')?.value;
+      const row = SECTION_STEEL_TABLE.find((s) => s.key === key);
+      if (row) {
+        kgPerM = row.kgPerM;
+        label = row.label.split(' (')[0];
+      }
+    }
+
+    kgPerM = kgPerM * galvFactor;
+    const singleKg = roundNum(kgPerM * Math.max(0, len), 2);
+    state.theoryLastKg = singleKg;
+    state.theoryLastLabel = label;
+
+    $('theorySingleKg').textContent = `${fmtNum(singleKg)} kg`;
+    if (singleKg > 0) {
+      const parts = [`每米约 ${fmtNum(kgPerM, 3)} kg/m`, `按 ${fmtNum(len)} 米/支计算`];
+      if (tonPrice > 0) {
+        parts.push(`单支约 ¥${fmtNum(calcUnitPrice(singleKg, tonPrice))}`);
+      }
+      $('theorySubInfo').textContent = parts.join(' · ');
+    } else {
+      $('theorySubInfo').textContent = '输入正确尺寸和长度即可实时算出单支公斤数（壁厚须小于边长一半）';
+    }
+  }
+
+  /** 根据某条库存记录自动猜选理重类型并预填尺寸 */
+  function openTheoryForItem(item) {
+    state.theoryTargetId = item.id;
+    const name = item.name || '';
+    const spec = item.spec || '';
+    const nums = (spec.match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
+    let type = 'square';
+    const preset = {};
+
+    if (/圆管|镀锌管/.test(name)) {
+      type = 'round_pipe';
+      if (nums.length >= 2) {
+        preset.d = nums[0];
+        preset.t = nums[1];
+      }
+    } else if (/扁铁|钢板/.test(name)) {
+      type = 'flat';
+      if (nums.length >= 2) {
+        preset.w = nums[0];
+        preset.t = nums[1];
+      }
+    } else if (/角钢/.test(name)) {
+      type = 'angle';
+      if (nums.length >= 1) preset.a = nums[0] < 15 ? nums[0] * 10 : nums[0];
+    } else if (/螺纹|圆钢/.test(name)) {
+      type = 'rebar';
+      if (nums.length >= 1) preset.d = nums[0];
+    } else if (/槽钢|工字/.test(name)) {
+      type = 'channel';
+      const isI = /工字/.test(name);
+      const numStr = nums.length ? String(nums[0]) : '';
+      const hit = SECTION_STEEL_TABLE.find(
+        (s) => s.key.startsWith(isI ? 'i' : 'c') && s.key.includes(numStr)
+      );
+      if (hit) preset.sectionKey = hit.key;
+    } else {
+      type = 'square';
+      if (nums.length >= 3) {
+        preset.a = nums[0];
+        preset.b = nums[1];
+        preset.t = nums[2];
+      } else if (nums.length === 2) {
+        preset.a = nums[0];
+        preset.b = nums[1];
+      }
+    }
+
+    state.theoryType = type;
+    document.querySelectorAll('#theoryTypeBar .t-type').forEach((b) => {
+      b.classList.toggle('active', b.dataset.type === type);
+    });
+    $('theoryGalv').checked = /热镀|镀锌/.test(name);
+    if (item.price > 0) $('theoryTonPrice').value = fmtNum(item.price);
+
+    closeModal('weightModal');
+    openCalcModal('theory');
+    renderTheoryFields(preset);
+  }
+
+  function applyTheoryWeightToItem(itemId) {
+    if (state.theoryLastKg <= 0) return toast('请先输入尺寸算出有效单重');
+    const item = state.items.find((i) => i.id === itemId);
+    if (!item) return;
+    const oldW = Number(item.weight) || 0;
+    item.weight = roundNum(state.theoryLastKg, 2);
+    saveLocalCache();
+    render();
+    dispatchCloudOp({ type: 'patch', id: item.id, patch: { weight: item.weight } });
+    $('theoryPickWrap').style.display = 'none';
+    closeModal('calcModal');
+    toast(`已填入 ${item.name} 单重 ${fmtNum(item.weight)} kg`, {
+      id: item.id,
+      field: 'weight',
+      oldVal: oldW,
+      label: `${item.name}单重`
+    });
+  }
+
+  function renderTheoryPickResults() {
+    const kw = $('theoryPickSearch').value.trim();
+    const list = sortItemsByPinyin(state.items.filter((i) => matchItemSearch(i, kw))).slice(0, 20);
+    $('theoryPickResults').innerHTML = list.length
+      ? list
+          .map(
+            (it) => `
+              <div class="bill-res-item" data-th-pick="${esc(it.id)}">
+                <div class="bill-res-info">
+                  <div class="bill-res-name">${esc(it.name)} ${esc(it.spec)}</div>
+                  <div class="bill-res-sub">当前单重:${fmtNum(it.weight)}kg · 库存:${fmtNum(it.qty)}支</div>
+                </div>
+                <span class="bill-res-add">填入</span>
+              </div>
+            `
+          )
+          .join('')
+      : '<div class="bill-res-item"><span class="bill-res-sub">无匹配库存钢材</span></div>';
+  }
+
+  /* ==================== 导出与剪贴板 ==================== */
+  async function writeClipboard(text) {
+    try {
+      if (window.AndroidBridge && typeof window.AndroidBridge.copyText === 'function') {
+        window.AndroidBridge.copyText(text);
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+  }
+
   function downloadFile(filename, content, type) {
-    // 安卓 APK 内原生保存到手机“下载”文件夹
     if (window.AndroidBridge && typeof window.AndroidBridge.saveTextFile === 'function') {
       try {
         const saved = window.AndroidBridge.saveTextFile(filename, content, type);
@@ -681,15 +2199,22 @@
     const escCsv = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     const sorted = sortItemsByPinyin(state.items);
     const rows = [
-      ['品名', '规格', '重量', '单价(元)', '数量', '小计(元)'],
-      ...sorted.map((i) => [
-        i.name,
-        i.spec,
-        fmtNum(i.weight),
-        fmtNum(i.price),
-        fmtNum(i.qty),
-        fmtNum((Number(i.price) || 0) * (Number(i.qty) || 0))
-      ])
+      ['品名', '规格', '单重(kg)', '吨价(元/吨)', '单支参考价(元)', '数量(支)', '总重(吨)', '货值(元)'],
+      ...sorted.map((i) => {
+        const w = Number(i.weight) || 0;
+        const p = Number(i.price) || 0;
+        const q = Number(i.qty) || 0;
+        return [
+          i.name,
+          i.spec,
+          fmtNum(w),
+          fmtNum(p),
+          fmtNum(calcUnitPrice(w, p)),
+          fmtNum(q),
+          fmtTons(calcTotalTons(w, q)),
+          fmtNum(calcLineAmount(w, p, q))
+        ];
+      })
     ];
     const csv = '\uFEFF' + rows.map((r) => r.map(escCsv).join(',')).join('\r\n');
     downloadFile(`钢材数量表_${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8;');
@@ -700,37 +2225,27 @@
   async function copyText() {
     const list = getFiltered();
     if (list.length === 0) return toast('当前没有数据');
-    let totalWeight = 0;
+    let totalTons = 0;
     let totalAmount = 0;
     const lines = list.map((i, idx) => {
       const w = Number(i.weight) || 0;
       const p = Number(i.price) || 0;
       const q = Number(i.qty) || 0;
-      totalWeight += w;
-      totalAmount += p * q;
-      const wPart = w > 0 ? ` 重:${fmtNum(w)}` : '';
-      const pPart = p > 0 ? ` 价:${fmtNum(p)}元` : '';
-      return `${idx + 1}. ${i.name} ${i.spec}${wPart}${pPart} 数:${fmtNum(q)}`;
+      const tons = calcTotalTons(w, q);
+      const amt = calcLineAmount(w, p, q);
+      totalTons += tons;
+      totalAmount += amt;
+      const wPart = w > 0 ? ` 单重:${fmtNum(w)}kg` : '';
+      const pPart = p > 0 ? ` 吨价:${fmtNum(p)}元` : '';
+      const tPart = tons > 0 ? `(${fmtTons(tons)}吨)` : '';
+      return `${idx + 1}. ${i.name} ${i.spec}${wPart}${pPart} 数:${fmtNum(q)}支${tPart}`;
     });
     const footParts = [];
-    if (totalWeight > 0) footParts.push(`总重:${fmtNum(totalWeight)}`);
-    if (totalAmount > 0) footParts.push(`总额:¥${fmtMoney(totalAmount)}`);
+    if (totalTons > 0) footParts.push(`总重:${fmtTons(totalTons)}吨`);
+    if (totalAmount > 0) footParts.push(`总货值:¥${fmtMoney(totalAmount)}`);
     const footer = footParts.length ? `\n合计：${footParts.join('  ')}` : '';
     const text = `【钢材数量表】\n${lines.join('\n')}${footer}`;
-    try {
-      if (window.AndroidBridge && typeof window.AndroidBridge.copyText === 'function') {
-        window.AndroidBridge.copyText(text);
-      } else {
-        await navigator.clipboard.writeText(text);
-      }
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
+    await writeClipboard(text);
     closeModal('moreModal');
     toast('已复制，可直接发微信');
   }
@@ -775,27 +2290,31 @@
     reader.readAsText(file, 'utf-8');
   }
 
+  /* ==================== 全局事件绑定 ==================== */
   function bindEvents() {
-    // 口令表单提交
+    // 口令登录
     $('pinForm').addEventListener('submit', (e) => {
       e.preventDefault();
       unlockWithPin($('pinInput').value, false);
     });
 
-    // 顶部云端同步灯点击立即刷新
+    // 状态灯点击：补传待同步队列并刷新云端
     $('syncBadge').addEventListener('click', async () => {
       await pullFromCloud(false);
-      toast('已同步云端最新数据');
+      if (state.pendingOps.length === 0) toast('已同步云端最新数据');
     });
 
-    // 切回前台自动同步
+    // 网络恢复或切回前台自动补传 + 拉新
+    window.addEventListener('online', () => {
+      if (state.pin) pullFromCloud(false);
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && state.pin && !hasAnyModalOpen()) {
         pullFromCloud(true);
       }
     });
 
-    // 搜索与纯数字键盘切换
+    // 搜索与纯数字/电话键盘切换（tel 键盘自带数字、*、空格）
     const searchInput = $('searchInput');
     searchInput.addEventListener('input', (e) => {
       state.search = e.target.value;
@@ -812,14 +2331,14 @@
       state.numKeyboardMode = !state.numKeyboardMode;
       const btn = $('btnNumKeyboard');
       btn.classList.toggle('active', state.numKeyboardMode);
-      searchInput.setAttribute('inputmode', state.numKeyboardMode ? 'decimal' : 'text');
+      searchInput.setAttribute('inputmode', state.numKeyboardMode ? 'tel' : 'text');
       searchInput.placeholder = state.numKeyboardMode
-        ? '纯数字搜规格（如 50 / 16 / 10）...'
-        : '输数字搜规格（如 50 / 16）或搜品名...';
+        ? '纯数字搜规格（如 50*1.9 / 30*2.5）...'
+        : '输数字搜规格（如 50 1.9 / 30*2.5）或品名...';
       searchInput.focus();
     });
 
-    // 中文品名一键筛选
+    // 中文品名 / 缺少货一键筛选
     $('nameChips').addEventListener('click', (e) => {
       const chip = e.target.closest('.name-chip');
       if (!chip) return;
@@ -840,10 +2359,16 @@
     });
 
     // 顶栏按钮
+    $('btnCalc').addEventListener('click', () => openCalcModal(state.calcTab));
+    $('btnLogs').addEventListener('click', () => {
+      renderLogsModal();
+      openModal('logModal');
+      pullLogsFromCloud(true);
+    });
     $('btnAdd').addEventListener('click', () => openItemModal(null));
     $('btnMore').addEventListener('click', () => openModal('moreModal'));
 
-    // Toast 撤销按钮
+    // Toast 撤销
     $('btnToastUndo').addEventListener('click', runUndo);
 
     // 关闭弹窗
@@ -856,7 +2381,7 @@
       });
     });
 
-    // 数量弹窗模式切换
+    // 弹窗1：数量加减
     $('qtyModeBar').addEventListener('click', (e) => {
       const btn = e.target.closest('.mode-btn');
       if (!btn) return;
@@ -866,9 +2391,7 @@
       updateQtyModalUI();
       $('qtyInput').focus();
     });
-
     $('qtyInput').addEventListener('input', updateQtyPreview);
-
     $('qtyQuickGrid').addEventListener('click', (e) => {
       const chip = e.target.closest('.q-chip');
       if (!chip) return;
@@ -881,8 +2404,6 @@
       }
       updateQtyPreview();
     });
-
-    // 数量弹窗提交（同步云端 + 一键撤销）
     $('qtyForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('qtyInput').value);
@@ -892,18 +2413,25 @@
 
       const oldQty = Number(item.qty) || 0;
       let nextQty = oldQty;
+      let delta = 0;
       let msg = '';
+      let useAtomic = false;
 
       if (state.qtyMode === 'sub') {
         if (val === 0) return toast('请输入减掉的数量');
-        nextQty = Math.max(0, Number((oldQty - val).toFixed(4)));
+        nextQty = Math.max(0, roundNum(oldQty - val, 4));
+        delta = roundNum(nextQty - oldQty, 4);
+        useAtomic = true;
         msg = `${item.name} −${fmtNum(val)}（剩 ${fmtNum(nextQty)}）`;
       } else if (state.qtyMode === 'add') {
         if (val === 0) return toast('请输入增加的数量');
-        nextQty = Number((oldQty + val).toFixed(4));
+        nextQty = roundNum(oldQty + val, 4);
+        delta = roundNum(val, 4);
+        useAtomic = true;
         msg = `${item.name} +${fmtNum(val)}（现 ${fmtNum(nextQty)}）`;
       } else {
-        nextQty = Number(val.toFixed(4));
+        nextQty = roundNum(val, 4);
+        delta = roundNum(nextQty - oldQty, 4);
         msg = `${item.name} 已改为 ${fmtNum(nextQty)}`;
       }
 
@@ -911,43 +2439,95 @@
       saveLocalCache();
       render();
       closeModal('qtyModal');
-      cloudPatchItem(item.id, { qty: nextQty });
-      toast(msg, { id: item.id, field: 'qty', oldVal: oldQty, label: `${item.name}数量` });
+
+      if (useAtomic) {
+        dispatchCloudOp({
+          type: 'adjust_qty',
+          id: item.id,
+          delta: state.qtyMode === 'sub' ? -val : val,
+          fallbackQty: nextQty
+        });
+      } else {
+        dispatchCloudOp({ type: 'patch', id: item.id, patch: { qty: nextQty } });
+      }
+
+      recordStockLog({
+        item,
+        action: state.qtyMode,
+        delta,
+        beforeQty: oldQty,
+        afterQty: nextQty
+      });
+
+      toast(msg, {
+        id: item.id,
+        field: 'qty',
+        oldVal: oldQty,
+        undoDelta: useAtomic ? -delta : 0,
+        label: `${item.name}数量`
+      });
     });
 
-    // 改单价提交
+    // 弹窗2：改吨价
+    $('priceInput').addEventListener('input', updatePricePreview);
+    $('priceQuickGrid').addEventListener('click', (e) => {
+      const chip = e.target.closest('.q-chip');
+      if (!chip) return;
+      const d = Number(chip.dataset.delta) || 0;
+      const cur = parseFloat($('priceInput').value) || 0;
+      $('priceInput').value = fmtNum(Math.max(0, cur + d));
+      updatePricePreview();
+    });
     $('priceForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('priceInput').value);
-      if (!Number.isFinite(val) || val < 0) return toast('请输入有效单价');
+      if (!Number.isFinite(val) || val < 0) return toast('请输入有效吨价');
       const item = state.items.find((i) => i.id === state.editingPriceId);
       if (!item) return;
       const oldPrice = Number(item.price) || 0;
-      item.price = Number(val.toFixed(4));
+      item.price = roundNum(val, 2);
       saveLocalCache();
       render();
       closeModal('priceModal');
-      cloudPatchItem(item.id, { price: item.price });
-      toast(`单价已改为 ${fmtNum(item.price)}`, { id: item.id, field: 'price', oldVal: oldPrice, label: `${item.name}单价` });
+      dispatchCloudOp({ type: 'patch', id: item.id, patch: { price: item.price } });
+      toast(`吨价已改为 ${fmtNum(item.price)} 元/吨`, {
+        id: item.id,
+        field: 'price',
+        oldVal: oldPrice,
+        label: `${item.name}吨价`
+      });
     });
 
-    // 改重量提交
+    // 弹窗3：改单重
+    $('weightInput').addEventListener('input', updateWeightPreview);
+    $('btnWeightToTheory').addEventListener('click', () => {
+      const item = state.items.find((i) => i.id === state.editingWeightId);
+      if (item) openTheoryForItem(item);
+    });
     $('weightForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const val = parseFloat($('weightInput').value);
-      if (!Number.isFinite(val) || val < 0) return toast('请输入有效重量');
+      if (!Number.isFinite(val) || val < 0) return toast('请输入有效单重');
       const item = state.items.find((i) => i.id === state.editingWeightId);
       if (!item) return;
       const oldWeight = Number(item.weight) || 0;
-      item.weight = Number(val.toFixed(4));
+      item.weight = roundNum(val, 4);
       saveLocalCache();
       render();
       closeModal('weightModal');
-      cloudPatchItem(item.id, { weight: item.weight });
-      toast(`重量已改为 ${fmtNum(item.weight)}`, { id: item.id, field: 'weight', oldVal: oldWeight, label: `${item.name}重量` });
+      dispatchCloudOp({ type: 'patch', id: item.id, patch: { weight: item.weight } });
+      toast(`单重已改为 ${fmtNum(item.weight)} kg`, {
+        id: item.id,
+        field: 'weight',
+        oldVal: oldWeight,
+        label: `${item.name}单重`
+      });
     });
 
-    // 新增 / 编辑整行提交
+    // 弹窗4：新增/编辑整行
+    ['fieldWeight', 'fieldPrice', 'fieldQty'].forEach((id) => {
+      $(id).addEventListener('input', updateItemModalPreview);
+    });
     $('itemForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = $('editId').value;
@@ -960,20 +2540,31 @@
       const qty = parseFloat($('fieldQty').value);
 
       if (!name || !spec) return toast('请填写品名和规格');
-      if (!Number.isFinite(weight) || weight < 0) return toast('请填写正确重量');
-      if (!Number.isFinite(price) || price < 0) return toast('请填写正确单价');
+      if (!Number.isFinite(weight) || weight < 0) return toast('请填写正确单重');
+      if (!Number.isFinite(price) || price < 0) return toast('请填写正确吨价');
       if (!Number.isFinite(qty) || qty < 0) return toast('请填写正确数量');
 
       let savedItem = null;
       if (id) {
         const item = state.items.find((i) => i.id === id);
         if (item) {
+          const oldQty = Number(item.qty) || 0;
           item.name = name;
           item.spec = spec;
-          item.weight = Number(weight.toFixed(4));
-          item.price = Number(price.toFixed(4));
-          item.qty = Number(qty.toFixed(4));
+          item.weight = roundNum(weight, 4);
+          item.price = roundNum(price, 2);
+          item.qty = roundNum(qty, 4);
           savedItem = item;
+          if (item.qty !== oldQty) {
+            recordStockLog({
+              item,
+              action: 'set',
+              delta: roundNum(item.qty - oldQty, 4),
+              beforeQty: oldQty,
+              afterQty: item.qty,
+              note: '编辑记录改数'
+            });
+          }
         }
         toast('已修改并同步云端');
       } else {
@@ -981,18 +2572,28 @@
           id: uid(),
           name,
           spec,
-          weight: Number(weight.toFixed(4)),
-          price: Number(price.toFixed(4)),
-          qty: Number(qty.toFixed(4))
+          weight: roundNum(weight, 4),
+          price: roundNum(price, 2),
+          qty: roundNum(qty, 4)
         };
         state.items.unshift(savedItem);
+        if (savedItem.qty > 0) {
+          recordStockLog({
+            item: savedItem,
+            action: 'add',
+            delta: savedItem.qty,
+            beforeQty: 0,
+            afterQty: savedItem.qty,
+            note: '新增入库'
+          });
+        }
         toast('已新增并同步云端');
       }
 
       saveLocalCache();
       render();
       closeModal('itemModal');
-      if (savedItem) cloudUpsertItem(savedItem);
+      if (savedItem) dispatchCloudOp({ type: 'upsert', item: savedItem });
     });
 
     $('btnDelete').addEventListener('click', () => {
@@ -1004,15 +2605,250 @@
       saveLocalCache();
       render();
       closeModal('itemModal');
-      cloudDeleteItem(id);
+      dispatchCloudOp({ type: 'delete', id });
       toast('已删除');
     });
 
-    // 导出与云端管理菜单
+    // 弹窗5：批量改吨价
+    $('btnOpenBatchPrice').addEventListener('click', openBatchPriceModal);
+    $('batchNameSelect').addEventListener('change', updateBatchPreview);
+    $('batchSkipZero').addEventListener('change', updateBatchPreview);
+    $('batchPriceInput').addEventListener('input', updateBatchPreview);
+    $('batchModeBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn) return;
+      state.batchMode = btn.dataset.mode;
+      updateBatchPriceUI();
+      $('batchPriceInput').focus();
+    });
+    $('batchQuickGrid').addEventListener('click', (e) => {
+      const chip = e.target.closest('.q-chip');
+      if (!chip) return;
+      $('batchPriceInput').value = chip.dataset.val;
+      updateBatchPreview();
+    });
+    $('batchPriceForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = parseFloat($('batchPriceInput').value);
+      if (!Number.isFinite(val) || val < 0) return toast('请输入有效金额');
+      if (state.batchMode !== 'set' && val === 0) return toast('涨跌金额不能为 0');
+      const targets = getBatchTargetItems();
+      if (targets.length === 0) return toast('没有符合条件的钢材记录');
+
+      const actionDesc =
+        state.batchMode === 'add'
+          ? `全部涨价 +${fmtNum(val)} 元/吨`
+          : state.batchMode === 'sub'
+          ? `全部降价 −${fmtNum(val)} 元/吨`
+          : `全部统一设为 ${fmtNum(val)} 元/吨`;
+      if (!confirm(`确定将这 ${targets.length} 条记录的吨价${actionDesc}吗？`)) return;
+
+      for (const it of targets) {
+        it.price = calcBatchNextPrice(it.price, val);
+      }
+      saveLocalCache();
+      render();
+      closeModal('batchPriceModal');
+      dispatchCloudOp({ type: 'batch_upsert', items: targets });
+      toast(`已批量更新 ${targets.length} 条吨价`);
+    });
+
+    // 弹窗6：出入库流水记录
+    $('logRangeBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.logRange = btn.dataset.range;
+      $('logRangeBar').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderLogsModal();
+    });
+    $('logTypeBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.logType = btn.dataset.type;
+      $('logTypeBar').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderLogsModal();
+    });
+    $('btnRefreshLogs').addEventListener('click', async () => {
+      await pullLogsFromCloud(false);
+      toast('流水记录已刷新');
+    });
+    $('btnCopyLogs').addEventListener('click', copyLogsText);
+
+    // 弹窗7：算账工具箱切换
+    $('calcTabBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.calc-tab');
+      if (!btn) return;
+      switchCalcTab(btn.dataset.tab);
+    });
+
+    // Tab 1: 开单算账事件
+    $('billNameFilter').addEventListener('change', renderBillSearchResults);
+    $('billSearchInput').addEventListener('input', renderBillSearchResults);
+    $('billSearchInput').addEventListener('focus', renderBillSearchResults);
+    $('billSearchResults').addEventListener('click', (e) => {
+      const row = e.target.closest('[data-pick-id]');
+      if (!row) return;
+      addStockItemToBill(row.dataset.pickId);
+    });
+    $('btnBillAddManual').addEventListener('click', () => addManualItemToBill());
+    $('billItemsList').addEventListener('input', (e) => {
+      const el = e.target.closest('[data-bfield]');
+      if (!el) return;
+      const bid = el.dataset.bid;
+      const field = el.dataset.bfield;
+      const row = state.billItems.find((r) => r.bid === bid);
+      if (!row) return;
+      if (field === 'name') {
+        row.name = el.value;
+      } else {
+        row[field] = el.value === '' ? '' : parseFloat(el.value) || 0;
+      }
+      saveBillDraft();
+      const foot = $('billItemsList').querySelector(`[data-bfoot="${CSS.escape(bid)}"]`);
+      if (foot) foot.innerHTML = buildBillRowFootHtml(row);
+      updateBillTotals();
+    });
+    $('billItemsList').addEventListener('click', (e) => {
+      const delBtn = e.target.closest('[data-bdel]');
+      if (delBtn) {
+        state.billItems = state.billItems.filter((r) => r.bid !== delBtn.dataset.bdel);
+        saveBillDraft();
+        renderBillList();
+        return;
+      }
+      const toggleBtn = e.target.closest('[data-btoggle]');
+      if (toggleBtn) {
+        const row = state.billItems.find((r) => r.bid === toggleBtn.dataset.btoggle);
+        if (row) {
+          row.byTon = !row.byTon;
+          saveBillDraft();
+          renderBillList();
+        }
+      }
+    });
+    $('billFreight').addEventListener('input', (e) => {
+      state.billFreight = e.target.value;
+      saveBillDraft();
+      updateBillTotals();
+    });
+    $('billDiscount').addEventListener('input', (e) => {
+      state.billDiscount = e.target.value;
+      saveBillDraft();
+      updateBillTotals();
+    });
+    $('btnBillClear').addEventListener('click', () => {
+      if (state.billItems.length === 0 && !state.billFreight && !state.billDiscount) return;
+      if (!confirm('确定清空当前开单算账列表吗？')) return;
+      state.billItems = [];
+      state.billFreight = '';
+      state.billDiscount = '';
+      saveBillDraft();
+      renderBillList();
+    });
+    $('btnBillCopy').addEventListener('click', copyBillQuote);
+    $('btnBillDeduct').addEventListener('click', deductBillFromStock);
+
+    // Tab 2: 普通计算器 + 单笔吨价速算事件
+    ['quickW', 'quickQ', 'quickP'].forEach((id) => {
+      $(id).addEventListener('input', updateQuickSteelBar);
+    });
+    $('btnQuickSendToCalc').addEventListener('click', () => {
+      if (lastQuickTotal <= 0) return;
+      state.stdExpr = fmtNum(lastQuickTotal, 2);
+      state.stdJustEvaluated = false;
+      updateStdScreen();
+      toast('已送入下方计算器，可继续加运费或抹零');
+    });
+    $('stdKeypad').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-key]');
+      if (!btn) return;
+      handleStdKey(btn.dataset.key);
+    });
+    $('stdDisplay').addEventListener('click', async () => {
+      const txt = $('stdDisplay').textContent.trim();
+      if (!txt || txt === '0' || txt.includes('误') || txt.includes('除')) return;
+      await writeClipboard(txt);
+      toast(`已复制结果：${txt}`);
+    });
+
+    // Tab 3: 理重速算事件
+    $('theoryTypeBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.t-type');
+      if (!btn) return;
+      state.theoryType = btn.dataset.type;
+      $('theoryTypeBar').querySelectorAll('.t-type').forEach((b) => b.classList.toggle('active', b === btn));
+      renderTheoryFields();
+    });
+    $('theoryFields').addEventListener('input', calcTheoryWeight);
+    $('theoryFields').addEventListener('change', calcTheoryWeight);
+    $('theoryLen').addEventListener('input', () => {
+      const v = $('theoryLen').value.trim();
+      $('theoryLenChips').querySelectorAll('.len-chip').forEach((b) => b.classList.toggle('active', b.dataset.len === v));
+      calcTheoryWeight();
+    });
+    $('theoryLenChips').addEventListener('click', (e) => {
+      const btn = e.target.closest('.len-chip');
+      if (!btn) return;
+      $('theoryLen').value = btn.dataset.len;
+      $('theoryLenChips').querySelectorAll('.len-chip').forEach((b) => b.classList.toggle('active', b === btn));
+      calcTheoryWeight();
+    });
+    $('theoryGalv').addEventListener('change', calcTheoryWeight);
+    $('theoryTonPrice').addEventListener('input', calcTheoryWeight);
+    $('btnTheoryClearTarget').addEventListener('click', () => {
+      state.theoryTargetId = null;
+      updateTheoryTargetUI();
+    });
+    $('btnTheoryToBill').addEventListener('click', () => {
+      if (state.theoryLastKg <= 0) return toast('请先输入尺寸算出单支重量');
+      const tonP = parseFloat($('theoryTonPrice').value) || 0;
+      const targetItem = state.theoryTargetId ? state.items.find((i) => i.id === state.theoryTargetId) : null;
+      if (targetItem) {
+        addManualItemToBill({
+          name: `${targetItem.name} ${targetItem.spec}`,
+          weight: state.theoryLastKg,
+          price: tonP || targetItem.price || 0,
+          qty: 1
+        });
+      } else {
+        addManualItemToBill({
+          name: state.theoryLastLabel || '理论重量钢材',
+          weight: state.theoryLastKg,
+          price: tonP,
+          qty: 1
+        });
+      }
+      switchCalcTab('bill');
+      toast('已加入开单算账清单');
+    });
+    $('btnTheoryApply').addEventListener('click', () => {
+      if (state.theoryLastKg <= 0) return toast('请先输入尺寸算出单支重量');
+      if (state.theoryTargetId) {
+        applyTheoryWeightToItem(state.theoryTargetId);
+        return;
+      }
+      const wrap = $('theoryPickWrap');
+      const isOpen = wrap.style.display !== 'none';
+      wrap.style.display = isOpen ? 'none' : 'block';
+      if (!isOpen) {
+        $('theoryPickSearch').value = '';
+        renderTheoryPickResults();
+        setTimeout(() => $('theoryPickSearch').focus(), 60);
+      }
+    });
+    $('theoryPickSearch').addEventListener('input', renderTheoryPickResults);
+    $('theoryPickResults').addEventListener('click', (e) => {
+      const row = e.target.closest('[data-th-pick]');
+      if (!row) return;
+      applyTheoryWeightToItem(row.dataset.thPick);
+    });
+
+    // 弹窗8：更多菜单
     $('btnManualSync').addEventListener('click', async () => {
       closeModal('moreModal');
       await pullFromCloud(false);
-      toast('已从云端刷新最新数据');
+      await pullLogsFromCloud(true);
+      if (state.pendingOps.length === 0) toast('已从云端刷新最新数据');
     });
     $('btnCopyText').addEventListener('click', copyText);
     $('btnExportCsv').addEventListener('click', exportCsv);
@@ -1046,20 +2882,26 @@
       thead.innerHTML = `
         <tr>
           <th class="col-info">品名 / 规格</th>
-          <th class="col-num">重量</th>
-          <th class="col-num">单价</th>
+          <th class="col-num">单重(kg)</th>
+          <th class="col-num">吨价(元)</th>
           <th class="col-num">数量</th>
         </tr>
       `;
     }
-    if ((!$('pinGate') || !$('syncBadge')) && !sessionStorage.getItem('steel_reloaded_v10')) {
-      sessionStorage.setItem('steel_reloaded_v10', '1');
+    if (
+      (!$('pinGate') || !$('syncBadge') || !$('calcModal') || !$('logModal') || !$('batchPriceModal')) &&
+      !sessionStorage.getItem('steel_reloaded_v11')
+    ) {
+      sessionStorage.setItem('steel_reloaded_v11', '1');
       if ('caches' in window) {
-        caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).finally(() => {
-          location.replace(`${location.pathname}?v=10`);
-        });
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          .finally(() => {
+            location.replace(`${location.pathname}?v=11`);
+          });
       } else {
-        location.replace(`${location.pathname}?v=10`);
+        location.replace(`${location.pathname}?v=11`);
       }
       return false;
     }
@@ -1068,6 +2910,9 @@
 
   function init() {
     if (!ensureFreshDom()) return;
+    loadBillDraft();
+    loadPendingOps();
+    loadLogsCache();
     bindEvents();
 
     const savedPin = localStorage.getItem(STORAGE_KEY_PIN);
@@ -1084,9 +2929,12 @@
         refreshing = true;
         location.reload();
       });
-      navigator.serviceWorker.register('./sw.js?v=10').then((reg) => {
-        reg.update().catch(() => {});
-      }).catch(() => {});
+      navigator.serviceWorker
+        .register('./sw.js?v=11')
+        .then((reg) => {
+          reg.update().catch(() => {});
+        })
+        .catch(() => {});
     }
   }
 

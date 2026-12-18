@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
 </head>
 <body>
   <!-- 口令验证门禁（首次打开需输入仓库口令，输对后本机永久记住） -->
@@ -37,7 +37,7 @@
   </div>
 
   <div class="app">
-    <!-- 极简顶栏 + 云端同步状态 -->
+    <!-- 极简顶栏 + 云端同步状态 + 快捷功能入口 -->
     <header class="topbar">
       <div class="title-wrap">
         <h1 class="title">钢材数量表</h1>
@@ -47,29 +47,31 @@
         </button>
       </div>
       <div class="topbar-btns">
-        <button type="button" class="top-btn" id="btnMore">导出/备份</button>
-        <button type="button" class="top-btn top-btn-add" id="btnAdd">＋ 新增</button>
+        <button type="button" class="top-btn top-btn-calc" id="btnCalc">算账</button>
+        <button type="button" class="top-btn" id="btnLogs">记录</button>
+        <button type="button" class="top-btn top-btn-add" id="btnAdd">＋新增</button>
+        <button type="button" class="top-btn" id="btnMore">更多</button>
       </div>
     </header>
 
-    <!-- 吸顶筛选区：搜索栏（支持切纯数字键盘搜规格）+ 中文品名一键筛选条 -->
+    <!-- 吸顶筛选区：智能规格搜索（空格/乘号通用 + 纯数字键盘）+ 缺货/品名一键筛选条 -->
     <div class="filter-sticky">
       <div class="search-bar">
-        <input type="search" id="searchInput" inputmode="text" placeholder="输数字搜规格（如 50 / 16）或搜品名..." autocomplete="off" />
+        <input type="search" id="searchInput" inputmode="text" placeholder="输数字搜规格（如 50 1.9 / 30*2.5）或品名..." autocomplete="off" />
         <button type="button" class="clear-btn" id="btnClearSearch" style="display:none;" aria-label="清空">✕</button>
-        <button type="button" class="num-kbd-btn" id="btnNumKeyboard" title="切换数字键盘搜规格">123</button>
+        <button type="button" class="num-kbd-btn" id="btnNumKeyboard" title="切换纯数字键盘搜规格">123</button>
       </div>
-      <div class="name-chips" id="nameChips" aria-label="按品名快速筛选"></div>
+      <div class="name-chips" id="nameChips" aria-label="按品名或库存状态快速筛选"></div>
     </div>
 
-    <!-- 四列紧凑表格（品名/规格 | 重量 | 单价 | 数量） -->
+    <!-- 四列高密度表格（品名/规格 | 单重kg | 吨价元 | 数量） -->
     <main class="table-wrap">
       <table class="steel-table" aria-label="钢材数量表格">
         <thead id="tableHead">
           <tr>
             <th class="col-info">品名 / 规格</th>
-            <th class="col-num">重量</th>
-            <th class="col-num">单价</th>
+            <th class="col-num">单重(kg)</th>
+            <th class="col-num">吨价(元)</th>
             <th class="col-num">数量</th>
           </tr>
         </thead>
@@ -81,16 +83,16 @@
       </div>
     </main>
 
-    <!-- 底部四项汇总条 -->
+    <!-- 底部四项汇总条（总重精确按吨汇总，总货值按吨价精确核算） -->
     <footer class="summary-bar">
       <div class="sum-item"><span>项数</span><strong id="totalRows">0</strong></div>
-      <div class="sum-item"><span>总重</span><strong id="totalWeight">0</strong></div>
+      <div class="sum-item"><span>总重(吨)</span><strong id="totalWeight">0吨</strong></div>
       <div class="sum-item"><span>总数</span><strong id="totalQty">0</strong></div>
-      <div class="sum-item"><span>总额</span><strong id="totalAmount">¥0</strong></div>
+      <div class="sum-item"><span>总货值</span><strong id="totalAmount">¥0</strong></div>
     </footer>
   </div>
 
-  <!-- 弹窗1：免心算快速加减数量（减货 / 加货 / 直改） -->
+  <!-- 弹窗1：免心算快速加减数量（带实时折合吨数/金额与单支价预览） -->
   <div class="modal-mask" id="qtyModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
@@ -113,6 +115,8 @@
           <strong class="pv-res" id="qtyResultText">0</strong>
         </div>
 
+        <div class="meta-hint" id="qtyCalcMeta"></div>
+
         <input type="number" step="any" min="0" inputmode="decimal" id="qtyInput" class="huge-input" required placeholder="输入拉走数量" />
 
         <div class="quick-grid" id="qtyQuickGrid">
@@ -130,36 +134,47 @@
     </div>
   </div>
 
-  <!-- 弹窗2：快速改单价 -->
+  <!-- 弹窗2：快速改吨价（带单支价实时换算与涨跌快捷按钮） -->
   <div class="modal-mask" id="priceModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
-        <h2 id="priceModalTitle">修改单价</h2>
+        <h2 id="priceModalTitle">修改吨价</h2>
         <button type="button" class="close-x" data-close="priceModal">✕</button>
       </div>
       <form id="priceForm" class="sheet-form">
         <div class="qty-current-line">
-          当前单价：<strong id="priceCurrentText">0</strong> 元
+          当前吨价：<strong id="priceCurrentText">0</strong> 元/吨
         </div>
-        <input type="number" step="any" min="0" inputmode="decimal" id="priceInput" class="huge-input" required placeholder="输入单价（元）" />
-        <button type="submit" class="btn-save">确定修改</button>
+        <div class="meta-hint" id="priceUnitPreview"></div>
+        <input type="number" step="any" min="0" inputmode="decimal" id="priceInput" class="huge-input" required placeholder="输入每吨单价（元/吨）" />
+        <div class="price-delta-grid" id="priceQuickGrid">
+          <button type="button" class="q-chip q-neg" data-delta="-100">−100</button>
+          <button type="button" class="q-chip q-neg" data-delta="-50">−50</button>
+          <button type="button" class="q-chip q-neg" data-delta="-20">−20</button>
+          <button type="button" class="q-chip q-pos" data-delta="20">+20</button>
+          <button type="button" class="q-chip q-pos" data-delta="50">+50</button>
+          <button type="button" class="q-chip q-pos" data-delta="100">+100</button>
+        </div>
+        <button type="submit" class="btn-save">确定修改吨价</button>
       </form>
     </div>
   </div>
 
-  <!-- 弹窗3：快速改重量 -->
+  <!-- 弹窗3：快速改单支重量（支持一键跳转国标理重速算并回填） -->
   <div class="modal-mask" id="weightModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
-        <h2 id="weightModalTitle">修改重量</h2>
+        <h2 id="weightModalTitle">修改单支重量</h2>
         <button type="button" class="close-x" data-close="weightModal">✕</button>
       </div>
       <form id="weightForm" class="sheet-form">
         <div class="qty-current-line">
-          当前重量：<strong id="weightCurrentText">0</strong>
+          当前单重：<strong id="weightCurrentText">0</strong> 公斤/支 (kg)
         </div>
-        <input type="number" step="any" min="0" inputmode="decimal" id="weightInput" class="huge-input" required placeholder="输入重量（kg或吨）" />
-        <button type="submit" class="btn-save">确定修改</button>
+        <div class="meta-hint" id="weightCalcPreview"></div>
+        <input type="number" step="any" min="0" inputmode="decimal" id="weightInput" class="huge-input" required placeholder="输入单支重量（kg）" />
+        <button type="button" class="sub-link-btn" id="btnWeightToTheory">📐 不知道单重？点此用国标公式速算并填入 →</button>
+        <button type="submit" class="btn-save">确定修改单重</button>
       </form>
     </div>
   </div>
@@ -199,18 +214,19 @@
         </div>
         <div class="form-row-3">
           <label class="form-field">
-            <span>重量</span>
+            <span>单重(kg/支)</span>
             <input type="number" step="any" min="0" inputmode="decimal" id="fieldWeight" placeholder="0" />
           </label>
           <label class="form-field">
-            <span>单价(元)</span>
+            <span>吨价(元/吨)</span>
             <input type="number" step="any" min="0" inputmode="decimal" id="fieldPrice" placeholder="0" />
           </label>
           <label class="form-field">
-            <span>数量</span>
+            <span>数量(支)</span>
             <input type="number" step="any" min="0" inputmode="decimal" id="fieldQty" required placeholder="0" />
           </label>
         </div>
+        <div class="meta-hint" id="itemCalcPreview"></div>
         <div class="sheet-actions">
           <button type="button" class="btn-del" id="btnDelete" style="display:none;">删除</button>
           <button type="submit" class="btn-save flex-1">保存</button>
@@ -219,15 +235,267 @@
     </div>
   </div>
 
-  <!-- 弹窗5：导出与备份菜单 -->
+  <!-- 弹窗5：按品名批量改吨价（钢材行情涨跌 3 秒调完） -->
+  <div class="modal-mask" id="batchPriceModal" aria-hidden="true">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2>按品名批量改吨价</h2>
+        <button type="button" class="close-x" data-close="batchPriceModal">✕</button>
+      </div>
+      <form id="batchPriceForm" class="sheet-form">
+        <label class="form-field">
+          <span>选择要调价的品名</span>
+          <select id="batchNameSelect" class="form-select"></select>
+        </label>
+
+        <div class="mode-bar" id="batchModeBar">
+          <button type="button" class="mode-btn mode-add active" data-mode="add">＋ 涨价</button>
+          <button type="button" class="mode-btn mode-sub" data-mode="sub">－ 降价</button>
+          <button type="button" class="mode-btn mode-set" data-mode="set">＝ 统一设为</button>
+        </div>
+
+        <input type="number" step="any" min="0" inputmode="decimal" id="batchPriceInput" class="huge-input" required placeholder="输入涨价金额（元/吨）" />
+
+        <div class="quick-grid batch-quick" id="batchQuickGrid">
+          <button type="button" class="q-chip" data-val="20">20</button>
+          <button type="button" class="q-chip" data-val="50">50</button>
+          <button type="button" class="q-chip" data-val="100">100</button>
+          <button type="button" class="q-chip" data-val="200">200</button>
+        </div>
+
+        <label class="check-line" id="batchSkipZeroWrap">
+          <input type="checkbox" id="batchSkipZero" checked />
+          <span>跳过当前吨价为 0（未填价）的记录</span>
+        </label>
+
+        <div class="meta-hint meta-left" id="batchPreview">请选择品名并输入金额</div>
+
+        <button type="submit" class="btn-save mode-add" id="batchSubmitBtn">确认批量调价</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗6：出入库流水记录 -->
+  <div class="modal-mask" id="logModal" aria-hidden="true">
+    <div class="sheet sheet-tall">
+      <div class="sheet-head">
+        <h2>出入库操作记录</h2>
+        <button type="button" class="close-x" data-close="logModal">✕</button>
+      </div>
+
+      <div class="log-controls">
+        <div class="seg-bar" id="logRangeBar">
+          <button type="button" class="seg-btn active" data-range="today">今天</button>
+          <button type="button" class="seg-btn" data-range="7d">近7天</button>
+          <button type="button" class="seg-btn" data-range="all">全部</button>
+        </div>
+        <div class="seg-bar" id="logTypeBar">
+          <button type="button" class="seg-btn active" data-type="all">全部</button>
+          <button type="button" class="seg-btn" data-type="out">出库</button>
+          <button type="button" class="seg-btn" data-type="in">入库</button>
+        </div>
+      </div>
+
+      <div class="log-summary" id="logSummary"></div>
+
+      <div class="sheet-scroll" id="logListWrap">
+        <div class="log-list" id="logList"></div>
+      </div>
+
+      <div class="sheet-actions">
+        <button type="button" class="btn-secondary" id="btnRefreshLogs">刷新</button>
+        <button type="button" class="btn-save flex-1" id="btnCopyLogs">📋 复制当前流水发微信</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗7：三合一「算账」工具箱（开单算账 + 普通计算器 + 理重速算） -->
+  <div class="modal-mask" id="calcModal" aria-hidden="true">
+    <div class="sheet sheet-tall">
+      <div class="sheet-head">
+        <h2>钢材算账工具箱</h2>
+        <button type="button" class="close-x" data-close="calcModal">✕</button>
+      </div>
+
+      <div class="calc-tabs" id="calcTabBar">
+        <button type="button" class="calc-tab active" data-tab="bill">开单算账</button>
+        <button type="button" class="calc-tab" data-tab="std">普通计算器</button>
+        <button type="button" class="calc-tab" data-tab="theory">理重速算</button>
+      </div>
+
+      <!-- Tab 1：开单算账（多规格拼车报价 + 复制微信 + 一键扣库存） -->
+      <div class="calc-pane active" id="calcPaneBill">
+        <div class="bill-picker">
+          <div class="bill-picker-row">
+            <select id="billNameFilter" class="bill-select" aria-label="按品名选货">
+              <option value="全部">全部品名</option>
+            </select>
+            <input type="search" id="billSearchInput" class="bill-search" placeholder="输规格选货（如 50 1.9）..." autocomplete="off" />
+            <button type="button" class="bill-manual-btn" id="btnBillAddManual">＋手填</button>
+          </div>
+          <div class="bill-results" id="billSearchResults" style="display:none;"></div>
+        </div>
+
+        <div class="sheet-scroll bill-scroll">
+          <div class="bill-list" id="billItemsList"></div>
+
+          <div class="bill-extra-row">
+            <label class="mini-field">
+              <span>加运费/装卸(元)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="billFreight" placeholder="0" />
+            </label>
+            <label class="mini-field">
+              <span>优惠/抹零(元)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="billDiscount" placeholder="0" />
+            </label>
+          </div>
+        </div>
+
+        <div class="bill-total-card">
+          <div class="bt-col"><span>货品 / 支数</span><strong id="billTotalCount">0款 · 0支</strong></div>
+          <div class="bt-col"><span>总重(吨)</span><strong id="billTotalTons">0吨</strong></div>
+          <div class="bt-col bt-money"><span>应收总额</span><strong id="billTotalAmount">¥0</strong></div>
+        </div>
+
+        <div class="sheet-actions bill-actions">
+          <button type="button" class="btn-del-sm" id="btnBillClear">清空</button>
+          <button type="button" class="btn-secondary flex-1" id="btnBillCopy">📋 复制报价单</button>
+          <button type="button" class="btn-save flex-1" id="btnBillDeduct">✅ 一键扣库存</button>
+        </div>
+      </div>
+
+      <!-- Tab 2：普通计算器（含顶部钢材单笔换算小条 + 大按键四则计算器） -->
+      <div class="calc-pane" id="calcPaneStd">
+        <div class="quick-steel-box">
+          <div class="qs-title">单笔吨价速算（输入即出单支价与总价）</div>
+          <div class="qs-inputs">
+            <label class="mini-field">
+              <span>单重(kg)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="quickW" placeholder="如 20.5" />
+            </label>
+            <label class="mini-field">
+              <span>支数</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="quickQ" placeholder="如 30" />
+            </label>
+            <label class="mini-field">
+              <span>吨价(元/吨)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="quickP" placeholder="如 3200" />
+            </label>
+          </div>
+          <div class="qs-result-row">
+            <span id="quickSteelResult">填入单重、支数、吨价自动换算</span>
+            <button type="button" class="qs-send-btn" id="btnQuickSendToCalc" style="display:none;">送入计算器↓</button>
+          </div>
+        </div>
+
+        <div class="std-screen" id="stdScreen">
+          <div class="std-expr" id="stdExpr"></div>
+          <div class="std-val" id="stdDisplay" title="点击复制计算结果">0</div>
+        </div>
+
+        <div class="std-keypad" id="stdKeypad">
+          <button type="button" class="k-btn k-fn" data-key="C">C</button>
+          <button type="button" class="k-btn k-fn" data-key="BS">⌫</button>
+          <button type="button" class="k-btn k-fn" data-key="%">%</button>
+          <button type="button" class="k-btn k-op" data-key="/">÷</button>
+
+          <button type="button" class="k-btn" data-key="7">7</button>
+          <button type="button" class="k-btn" data-key="8">8</button>
+          <button type="button" class="k-btn" data-key="9">9</button>
+          <button type="button" class="k-btn k-op" data-key="*">×</button>
+
+          <button type="button" class="k-btn" data-key="4">4</button>
+          <button type="button" class="k-btn" data-key="5">5</button>
+          <button type="button" class="k-btn" data-key="6">6</button>
+          <button type="button" class="k-btn k-op" data-key="-">−</button>
+
+          <button type="button" class="k-btn" data-key="1">1</button>
+          <button type="button" class="k-btn" data-key="2">2</button>
+          <button type="button" class="k-btn" data-key="3">3</button>
+          <button type="button" class="k-btn k-op" data-key="+">+</button>
+
+          <button type="button" class="k-btn" data-key="00">00</button>
+          <button type="button" class="k-btn" data-key="0">0</button>
+          <button type="button" class="k-btn" data-key=".">.</button>
+          <button type="button" class="k-btn k-eq" data-key="=">=</button>
+        </div>
+      </div>
+
+      <!-- Tab 3：国标钢材理论重量速算（支持一键回填库存单重或加入开单） -->
+      <div class="calc-pane" id="calcPaneTheory">
+        <div class="theory-target-bar" id="theoryTargetBar" style="display:none;">
+          <span id="theoryTargetText"></span>
+          <button type="button" class="theory-target-clear" id="btnTheoryClearTarget">取消关联</button>
+        </div>
+
+        <div class="sheet-scroll theory-scroll">
+          <div class="theory-types" id="theoryTypeBar">
+            <button type="button" class="t-type active" data-type="square">方管/矩管</button>
+            <button type="button" class="t-type" data-type="round_pipe">圆管/镀锌</button>
+            <button type="button" class="t-type" data-type="angle">角钢</button>
+            <button type="button" class="t-type" data-type="flat">扁铁/钢板</button>
+            <button type="button" class="t-type" data-type="rebar">圆钢/螺纹</button>
+            <button type="button" class="t-type" data-type="channel">槽钢/工字</button>
+          </div>
+
+          <div class="theory-fields" id="theoryFields"></div>
+
+          <div class="theory-len-row">
+            <label class="mini-field flex-1">
+              <span>单支长度 (米)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="theoryLen" value="6" />
+            </label>
+            <div class="len-chips" id="theoryLenChips">
+              <button type="button" class="len-chip active" data-len="6">6米</button>
+              <button type="button" class="len-chip" data-len="9">9米</button>
+              <button type="button" class="len-chip" data-len="12">12米</button>
+            </div>
+          </div>
+
+          <div class="theory-extra-row">
+            <label class="check-line" id="theoryGalvWrap">
+              <input type="checkbox" id="theoryGalv" />
+              <span>热镀锌加权（×1.06）</span>
+            </label>
+            <label class="mini-field theory-price-field">
+              <span>试算吨价(可选)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="theoryTonPrice" placeholder="如 3200" />
+            </label>
+          </div>
+
+          <div class="theory-result-card">
+            <div class="tr-main">
+              <span>理论单支重量</span>
+              <strong id="theorySingleKg">0 kg</strong>
+            </div>
+            <div class="tr-sub" id="theorySubInfo">输入尺寸自动计算每米重与单支公斤数</div>
+          </div>
+
+          <!-- 可选目标库存选择器（当未从某行点进来时允许现选填入） -->
+          <div class="theory-pick-wrap" id="theoryPickWrap" style="display:none;">
+            <input type="search" id="theoryPickSearch" class="bill-search" placeholder="搜索要填入单重的库存钢材..." autocomplete="off" />
+            <div class="bill-results" id="theoryPickResults"></div>
+          </div>
+        </div>
+
+        <div class="sheet-actions">
+          <button type="button" class="btn-secondary flex-1" id="btnTheoryToBill">🧾 加入开单算账</button>
+          <button type="button" class="btn-save flex-1" id="btnTheoryApply">✅ 填入库存单重</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗8：更多功能与云端管理菜单 -->
   <div class="modal-mask" id="moreModal" aria-hidden="true">
     <div class="sheet">
       <div class="sheet-head">
-        <h2>导出与云端管理</h2>
+        <h2>功能与云端管理</h2>
         <button type="button" class="close-x" data-close="moreModal">✕</button>
       </div>
       <div class="menu-list">
-        <button type="button" class="menu-btn" id="btnManualSync">☁️ 立即从云端刷新最新数据</button>
+        <button type="button" class="menu-btn menu-highlight" id="btnOpenBatchPrice">💰 按品名批量改吨价（涨跌一键改）</button>
+        <button type="button" class="menu-btn" id="btnManualSync">☁️ 立即从云端刷新 / 补传数据</button>
         <button type="button" class="menu-btn" id="btnCopyText">📋 复制纯文本清单（发微信）</button>
         <button type="button" class="menu-btn" id="btnExportCsv">📊 导出 Excel 表格 (CSV)</button>
         <button type="button" class="menu-btn" id="btnExportJson">💾 导出备份文件 (JSON)</button>
@@ -247,6 +515,6 @@
     <button type="button" class="toast-undo" id="btnToastUndo" style="display:none;">撤销</button>
   </div>
 
-  <script src="./app.js?v=10"></script>
+  <script src="./app.js?v=11"></script>
 </body>
 </html>
