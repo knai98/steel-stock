@@ -1250,6 +1250,31 @@ body {
   font-weight: 600;
 }
 
+.log-mid-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.log-del-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.log-del-btn:active {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
 /* ==================== 三合一算账工具箱 ==================== */
 .calc-tabs {
   display: grid;

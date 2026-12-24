@@ -1,5 +1,5 @@
 /**
- * 钢材数量表 - 云端实时同步版 (v13 极简稳健同步版)
+ * 钢材数量表 - 云端实时同步版 (v14 极简稳健同步+单条流水删除)
  * 后端：Supabase PostgreSQL + RLS 口令保护（不含明文密码）
  * 特性：
  * - 单支重量(kg) + 每吨单价(元/吨) 精准换算总重(吨)、单支参考价、总货值
@@ -495,6 +495,14 @@
       return true;
     }
 
+    if (op.type === 'delete_log') {
+      await sbFetch(`stock_logs?id=eq.${encodeURIComponent(op.id)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' }
+      });
+      return true;
+    }
+
     return true;
   }
 
@@ -521,7 +529,13 @@
           } catch (err) {
             const status = err && Number(err.status);
             // 流水日志遇到非网络/非服务端永久性错误（如 400/403/404/422）时丢弃该条日志，绝不堵塞核心库存
-            if (nextOp.type === 'insert_log' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+            if (
+              (nextOp.type === 'insert_log' || nextOp.type === 'delete_log') &&
+              status >= 400 &&
+              status < 500 &&
+              status !== 408 &&
+              status !== 429
+            ) {
               console.warn('跳过异常流水条目，避免阻塞库存同步:', err);
               state.pendingOps.shift();
               savePendingOps(false);
@@ -631,15 +645,18 @@
         { method: 'GET', cache: 'no-store' }
       );
       if (Array.isArray(rows)) {
-        // 合并尚未上传的本地待传流水
+        // 合并尚未上传的本地待传流水，并剔除本地待删的流水
         const pendingLogIds = new Set(
           state.pendingOps.filter((o) => o.type === 'insert_log').map((o) => o.log.id)
         );
-        const pendingLogs = state.logs.filter((l) => pendingLogIds.has(l.id));
+        const pendingDeleteIds = new Set(
+          state.pendingOps.filter((o) => o.type === 'delete_log').map((o) => o.id)
+        );
+        const pendingLogs = state.logs.filter((l) => pendingLogIds.has(l.id) && !pendingDeleteIds.has(l.id));
         const seen = new Set(pendingLogs.map((l) => l.id));
         const merged = [...pendingLogs];
         for (const r of rows) {
-          if (!seen.has(r.id)) {
+          if (!seen.has(r.id) && !pendingDeleteIds.has(r.id)) {
             seen.add(r.id);
             merged.push({
               id: String(r.id),
@@ -1353,12 +1370,41 @@
             </div>
             <div class="log-mid">
               <span>${esc(formatLogTime(lg.created_at))} · 库存 ${fmtNum(lg.before_qty)} → ${fmtNum(lg.after_qty)}</span>
-              ${extraParts.length ? `<span class="log-money">${esc(extraParts.join(' · '))}</span>` : ''}
+              <div class="log-mid-right">
+                ${extraParts.length ? `<span class="log-money">${esc(extraParts.join(' · '))}</span>` : ''}
+                <button type="button" class="log-del-btn" data-log-del="${esc(lg.id)}">删除</button>
+              </div>
             </div>
           </div>
         `;
       })
       .join('');
+  }
+
+  /** 删除单条出入库流水记录（仅删操作历史，不影响库存数量） */
+  function deleteStockLog(logId) {
+    const target = state.logs.find((l) => l.id === logId);
+    if (!target) return;
+    const d = Number(target.delta) || 0;
+    const deltaText = d < 0 ? `−${fmtNum(Math.abs(d))}支` : d > 0 ? `+${fmtNum(d)}支` : '无变动';
+    const ok = confirm(
+      `确定删除这条记录吗？\n「${target.name} ${fmtSpecView(target.spec)}  ${deltaText}」\n（仅删除操作历史，不影响当前库存数量）`
+    );
+    if (!ok) return;
+
+    state.logs = state.logs.filter((l) => l.id !== logId);
+    saveLogsCache();
+    renderLogsModal();
+
+    // 若该流水尚未传至云端，先从待传队列剔除，避免先增后删多余请求
+    const hadUnsentInsert = state.pendingOps.some((o) => o.type === 'insert_log' && o.log && o.log.id === logId);
+    if (hadUnsentInsert) {
+      state.pendingOps = state.pendingOps.filter((o) => !(o.type === 'insert_log' && o.log && o.log.id === logId));
+      savePendingOps(false);
+    }
+
+    dispatchCloudOp({ type: 'delete_log', id: logId });
+    toast('已删除该条记录');
   }
 
   async function copyLogsText() {
@@ -2687,6 +2733,11 @@
       $('logTypeBar').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
       renderLogsModal();
     });
+    $('logList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-log-del]');
+      if (!btn) return;
+      deleteStockLog(btn.dataset.logDel);
+    });
     $('btnRefreshLogs').addEventListener('click', async () => {
       await pullLogsFromCloud(false);
       toast('流水记录已刷新');
@@ -2909,18 +2960,18 @@
     }
     if (
       (!$('pinGate') || !$('syncBadge') || !$('calcModal') || !$('logModal') || !$('batchPriceModal')) &&
-      !sessionStorage.getItem('steel_reloaded_v13')
+      !sessionStorage.getItem('steel_reloaded_v14')
     ) {
-      sessionStorage.setItem('steel_reloaded_v13', '1');
+      sessionStorage.setItem('steel_reloaded_v14', '1');
       if ('caches' in window) {
         caches
           .keys()
           .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
           .finally(() => {
-            location.replace(`${location.pathname}?v=13`);
+            location.replace(`${location.pathname}?v=14`);
           });
       } else {
-        location.replace(`${location.pathname}?v=13`);
+        location.replace(`${location.pathname}?v=14`);
       }
       return false;
     }
@@ -2949,7 +3000,7 @@
         location.reload();
       });
       navigator.serviceWorker
-        .register('./sw.js?v=13')
+        .register('./sw.js?v=14')
         .then((reg) => {
           reg.update().catch(() => {});
         })
