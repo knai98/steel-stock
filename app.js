@@ -1,5 +1,5 @@
 /**
- * 钢材数量表 - 云端实时同步版 (v12 极简现代风)
+ * 钢材数量表 - 云端实时同步版 (v13 极简稳健同步版)
  * 后端：Supabase PostgreSQL + RLS 口令保护（不含明文密码）
  * 特性：
  * - 单支重量(kg) + 每吨单价(元/吨) 精准换算总重(吨)、单支参考价、总货值
@@ -312,11 +312,11 @@
     } catch {}
   }
 
-  function savePendingOps() {
+  function savePendingOps(updateBadge = true) {
     try {
       localStorage.setItem(STORAGE_KEY_PENDING, JSON.stringify(state.pendingOps));
     } catch {}
-    refreshPendingBadge();
+    if (updateBadge) refreshPendingBadge();
   }
 
   function loadPendingOps() {
@@ -328,9 +328,9 @@
     } catch {}
   }
 
-  function enqueuePendingOp(op) {
+  function enqueuePendingOp(op, updateBadge = true) {
     state.pendingOps.push({ ...op, queuedAt: Date.now() });
-    savePendingOps();
+    savePendingOps(updateBadge);
   }
 
   function saveBillDraft() {
@@ -489,7 +489,7 @@
     if (op.type === 'insert_log') {
       await sbFetch('stock_logs', {
         method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
         body: JSON.stringify(op.log)
       });
       return true;
@@ -498,51 +498,63 @@
     return true;
   }
 
-  /** 顺序补传断网期间暂存的操作队列 */
+  /** 共享单飞锁，确保多处触发补传时严格串行不重发、不提前放行拉取 */
+  let activeFlushPromise = null;
+
+  /** 顺序补传待同步队列（流水永久性 4xx 绝不阻塞核心库存上传） */
   async function flushPendingOps(silent = true) {
-    if (!state.pin || state.isFlushing || state.pendingOps.length === 0) return true;
+    if (!state.pin) return false;
+    if (state.pendingOps.length === 0) return true;
+    if (activeFlushPromise) return activeFlushPromise;
+
     state.isFlushing = true;
-    setSyncStatus('syncing', `补传(${state.pendingOps.length})`);
-    try {
-      while (state.pendingOps.length > 0) {
-        const nextOp = state.pendingOps[0];
-        await execCloudOp(nextOp);
-        state.pendingOps.shift();
-        savePendingOps();
+    const totalStart = state.pendingOps.length;
+    activeFlushPromise = (async () => {
+      try {
+        while (state.pendingOps.length > 0) {
+          const nextOp = state.pendingOps[0];
+          setSyncStatus('syncing', state.pendingOps.length > 1 ? `同步(${state.pendingOps.length})` : '保存中');
+          try {
+            await execCloudOp(nextOp);
+            state.pendingOps.shift();
+            savePendingOps(false);
+          } catch (err) {
+            const status = err && Number(err.status);
+            // 流水日志遇到非网络/非服务端永久性错误（如 400/403/404/422）时丢弃该条日志，绝不堵塞核心库存
+            if (nextOp.type === 'insert_log' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+              console.warn('跳过异常流水条目，避免阻塞库存同步:', err);
+              state.pendingOps.shift();
+              savePendingOps(false);
+              continue;
+            }
+            throw err;
+          }
+        }
+        setSyncStatus('ok', '已同步');
+        if (!silent && totalStart > 1) toast(`已将 ${totalStart} 笔改动全部同步到云端`);
+        return true;
+      } catch (err) {
+        console.error('补传待同步队列失败:', err);
+        refreshPendingBadge();
+        return false;
+      } finally {
+        state.isFlushing = false;
+        activeFlushPromise = null;
       }
-      setSyncStatus('ok', '已同步');
-      if (!silent) toast('断网暂存的改动已全部同步云端');
-      return true;
-    } catch (err) {
-      console.error('补传待同步队列失败:', err);
-      refreshPendingBadge();
-      return false;
-    } finally {
-      state.isFlushing = false;
-    }
+    })();
+
+    return activeFlushPromise;
   }
 
-  /** 安全提交一项云端操作：联网秒传，断网自动入队列绝不丢账 */
+  /** 安全提交一项云端操作：先安全入队落盘，再走串行同步管线立即上传 */
   async function dispatchCloudOp(op, silentError = false) {
     if (!state.pin) return false;
-    // 如果前面还有待补传操作，先追加保证严格时序，再立即尝试整队补传
-    if (state.pendingOps.length > 0) {
-      enqueuePendingOp(op);
-      const ok = await flushPendingOps(true);
-      if (!ok && !silentError) toast('网络不佳，已暂存本机，联网自动同步');
-      return ok;
+    enqueuePendingOp(op, false);
+    const ok = await flushPendingOps(true);
+    if (!ok && !silentError) {
+      toast('网络波动，已暂存本机，恢复网络自动补传');
     }
-    setSyncStatus('syncing', '保存中');
-    try {
-      await execCloudOp(op);
-      setSyncStatus('ok', '已同步');
-      return true;
-    } catch (err) {
-      console.error('云端提交失败，转入离线队列:', err);
-      enqueuePendingOp(op);
-      if (!silentError) toast('网络波动，已暂存本机，恢复网络自动补传');
-      return false;
-    }
+    return ok;
   }
 
   /** 记一笔出入库操作流水（本地立显 + 云端同步） */
@@ -2897,18 +2909,18 @@
     }
     if (
       (!$('pinGate') || !$('syncBadge') || !$('calcModal') || !$('logModal') || !$('batchPriceModal')) &&
-      !sessionStorage.getItem('steel_reloaded_v12')
+      !sessionStorage.getItem('steel_reloaded_v13')
     ) {
-      sessionStorage.setItem('steel_reloaded_v12', '1');
+      sessionStorage.setItem('steel_reloaded_v13', '1');
       if ('caches' in window) {
         caches
           .keys()
           .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
           .finally(() => {
-            location.replace(`${location.pathname}?v=12`);
+            location.replace(`${location.pathname}?v=13`);
           });
       } else {
-        location.replace(`${location.pathname}?v=12`);
+        location.replace(`${location.pathname}?v=13`);
       }
       return false;
     }
@@ -2937,7 +2949,7 @@
         location.reload();
       });
       navigator.serviceWorker
-        .register('./sw.js?v=12')
+        .register('./sw.js?v=13')
         .then((reg) => {
           reg.update().catch(() => {});
         })
